@@ -26,9 +26,9 @@ use crate::report::{
 /// First read size, and the per-worker buffer size kept between files.
 const CHUNK: usize = 64 * 1024;
 /// Files larger than this are streamed in `CHUNK` pieces instead of read whole.
-const WHOLE_MAX: u64 = 8 * 1024 * 1024;
+const WHOLE_MAX: u64 = 1024 * 1024;
 /// A worker buffer that grew past this is shrunk back to `CHUNK` after use.
-const SHRINK_ABOVE: usize = 1024 * 1024;
+const SHRINK_ABOVE: usize = 256 * 1024;
 /// Version-control metadata directories that are never walked.
 const VCS_DIRS: [&str; 4] = [".git", ".hg", ".svn", ".jj"];
 

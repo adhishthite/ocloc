@@ -4,6 +4,8 @@
 //! by rustc at compile time (markers, tier, and byte-class tables included), and user
 //! overlays call the same function at load time.
 
+use crate::scanner::simd::CodeMatcher;
+
 /// Quirk bits. Order must match `spec::QUIRKS`.
 pub const Q_RUST_RAW: u32 = 1 << 0;
 pub const Q_CPP_RAW: u32 = 1 << 1;
@@ -107,6 +109,8 @@ pub struct Syntax {
     pub programming: bool,
     /// Bytes that need a decision in code mode.
     code_set: [bool; 256],
+    /// Search strategy for `code_set`.
+    code_matcher: CodeMatcher,
     /// `code_set` plus identifier and `&`/`|` bytes (complexity counting).
     cx_set: [bool; 256],
 }
@@ -287,6 +291,7 @@ impl Syntax {
             tier,
             programming,
             code_set: set,
+            code_matcher: CodeMatcher::new(&set),
             cx_set,
         }
     }
@@ -337,6 +342,17 @@ impl Syntax {
             &self.cx_set
         } else {
             &self.code_set
+        }
+    }
+
+    /// Search strategy for `code_set(complexity)`. The complexity set includes every
+    /// identifier byte, so it always uses the table scan.
+    #[inline]
+    pub(crate) fn code_matcher(&self, complexity: bool) -> CodeMatcher {
+        if complexity {
+            CodeMatcher::Scalar
+        } else {
+            self.code_matcher
         }
     }
 }
