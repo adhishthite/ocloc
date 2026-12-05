@@ -1,0 +1,1639 @@
+# ocloc language registry. Consumed at compile time. Unknown keys are a build error.
+
+[ambiguous]
+h  = ["C", "C++", "Objective-C"]
+m  = ["Objective-C", "MATLAB"]
+v  = ["Verilog", "Coq", "V"]
+pl = ["Perl", "Prolog"]
+ts = ["TypeScript", "XML"]
+
+[[language]]
+name = "Rust"
+extensions = ["rs"]
+aliases = ["rs"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_line_comments = ["///", "//!"]
+doc_block_comments = ["/**", "/*!"]
+nested_comments = true
+strings = ["\""]
+multiline_strings = true
+quirks = ["rust_raw", "char_literals"]
+
+[[language]]
+name = "Python"
+extensions = ["py", "pyi", "pyw"]
+interpreters = ["python", "uv"]
+aliases = ["py", "python3"]
+line_comments = ["#"]
+strings = ["\"", "'"]
+triple_strings = ["\"\"\"", "'''"]
+quirks = ["python_doc"]
+
+[[language]]
+name = "JavaScript"
+extensions = ["js", "jsx", "mjs", "cjs"]
+interpreters = ["node", "nodejs", "deno", "bun"]
+aliases = ["js", "jsx", "node"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_block_comments = ["/**"]
+strings = ["\"", "'"]
+quirks = ["template", "regex"]
+
+[[language]]
+name = "TypeScript"
+extensions = ["ts", "tsx", "mts", "cts", "d.ts", "d.mts", "d.cts"]
+interpreters = ["ts-node", "tsx"]
+aliases = ["ts", "tsx"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_block_comments = ["/**"]
+strings = ["\"", "'"]
+quirks = ["template", "regex"]
+
+[[language]]
+name = "C"
+extensions = ["c", "h"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_line_comments = ["///"]
+doc_block_comments = ["/**"]
+strings = ["\""]
+quirks = ["char_literals"]
+
+[[language]]
+name = "C++"
+extensions = ["cpp", "cc", "cxx", "c++", "h", "hpp", "hh", "hxx", "h++", "ipp", "inl", "tpp", "ixx", "cppm"]
+aliases = ["cpp", "cxx"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_line_comments = ["///"]
+doc_block_comments = ["/**"]
+strings = ["\""]
+quirks = ["char_literals", "cpp_raw"]
+
+[[language]]
+name = "C#"
+extensions = ["cs", "csx"]
+aliases = ["csharp", "cs"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_line_comments = ["///"]
+doc_block_comments = ["/**"]
+strings = ["\"", "'"]
+triple_strings = ["\"\"\""]
+quirks = ["csharp_verbatim"]
+
+[[language]]
+name = "Java"
+extensions = ["java"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_block_comments = ["/**"]
+strings = ["\"", "'"]
+triple_strings = ["\"\"\""]
+
+[[language]]
+name = "Go"
+extensions = ["go"]
+filenames = ["go.mod", "go.work"]
+aliases = ["golang"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+strings = ["\"", "'"]
+raw_strings = ["`"]
+
+[[language]]
+name = "Shell"
+extensions = ["sh", "ksh"]
+interpreters = ["sh", "dash", "ksh", "ash"]
+aliases = ["sh", "shellscript"]
+line_comments = ["#"]
+strings = ["\""]
+multiline_strings = true
+raw_strings = ["'"]
+quirks = ["heredoc", "hash_needs_space"]
+
+[[language]]
+name = "Perl"
+extensions = ["pl", "pm", "t", "psgi"]
+filenames = ["cpanfile"]
+interpreters = ["perl"]
+line_comments = ["#"]
+strings = ["\"", "'"]
+multiline_strings = true
+quirks = ["heredoc", "pod", "hash_needs_space"]
+
+[[language]]
+name = "Ruby"
+extensions = ["rb", "rake", "gemspec", "ru"]
+filenames = ["Gemfile", "Rakefile", "Podfile", "Capfile", "Vagrantfile", "Brewfile", "Guardfile"]
+interpreters = ["ruby"]
+aliases = ["rb"]
+line_comments = ["#"]
+strings = ["\"", "'"]
+multiline_strings = true
+quirks = ["heredoc", "ruby_block"]
+
+[[language]]
+name = "PHP"
+extensions = ["php", "phtml", "php4", "php5", "phps"]
+interpreters = ["php"]
+line_comments = ["//", "#"]
+block_comments = [["/*", "*/"]]
+doc_block_comments = ["/**"]
+strings = ["\"", "'"]
+multiline_strings = true
+quirks = ["heredoc", "php_attr"]
+
+[[language]]
+name = "HTML"
+category = "markup"
+extensions = ["html", "htm", "xhtml"]
+aliases = ["htm", "xhtml"]
+block_comments = [["<!--", "-->"]]
+embedded = "html"
+
+[[language]]
+name = "CSS"
+category = "markup"
+extensions = ["css"]
+block_comments = [["/*", "*/"]]
+strings = ["\"", "'"]
+
+[[language]]
+name = "Markdown"
+category = "prose"
+extensions = ["md", "markdown", "mdown", "mkd", "mkdn"]
+aliases = ["md"]
+block_comments = [["<!--", "-->"]]
+embedded = "markdown"
+
+[[language]]
+name = "SVG"
+category = "markup"
+extensions = ["svg"]
+block_comments = [["<!--", "-->"]]
+embedded = "html"
+
+[[language]]
+name = "XML"
+category = "config"
+extensions = ["xml", "xsd", "xsl", "xslt", "plist", "csproj", "fsproj", "vbproj", "resx", "rss", "ts"]
+block_comments = [["<!--", "-->"]]
+
+[[language]]
+name = "YAML"
+category = "config"
+extensions = ["yml", "yaml"]
+aliases = ["yml"]
+line_comments = ["#"]
+quirks = ["hash_needs_space"]
+
+[[language]]
+name = "TOML"
+category = "config"
+extensions = ["toml"]
+filenames = ["Pipfile", "Cargo.lock"]
+line_comments = ["#"]
+strings = ["\"", "'"]
+triple_strings = ["\"\"\"", "'''"]
+
+[[language]]
+name = "INI"
+category = "config"
+extensions = ["ini", "cfg", "conf"]
+line_comments = [";", "#"]
+
+[[language]]
+name = "Text"
+category = "prose"
+extensions = ["txt", "text"]
+filenames = ["LICENSE", "COPYING", "README", "CHANGELOG", "CHANGES", "NEWS"]
+aliases = ["txt", "plaintext", "plain"]
+
+[[language]]
+name = "reStructuredText"
+category = "prose"
+extensions = ["rst"]
+aliases = ["rst"]
+
+[[language]]
+name = "AsciiDoc"
+category = "prose"
+extensions = ["adoc", "asciidoc"]
+aliases = ["adoc"]
+line_comments = ["//"]
+block_comments = [["////", "////"]]
+
+[[language]]
+name = "JSON"
+category = "config"
+extensions = ["json", "geojson"]
+
+[[language]]
+name = "Starlark"
+extensions = ["bzl", "star"]
+filenames = ["BUILD", "BUILD.bazel", "WORKSPACE", "WORKSPACE.bazel", "MODULE.bazel"]
+line_comments = ["#"]
+strings = ["\"", "'"]
+triple_strings = ["\"\"\"", "'''"]
+quirks = ["python_doc"]
+
+[[language]]
+name = "Just"
+category = "config"
+extensions = ["just"]
+filenames = ["Justfile"]
+line_comments = ["#"]
+strings = ["\""]
+multiline_strings = true
+raw_strings = ["'", "`"]
+triple_strings = ["\"\"\"", "'''"]
+
+[[language]]
+name = "Dockerfile"
+category = "config"
+extensions = ["dockerfile"]
+filenames = ["Dockerfile", "Containerfile"]
+aliases = ["docker"]
+line_comments = ["#"]
+strings = ["\"", "'"]
+quirks = ["heredoc"]
+
+[[language]]
+name = "Make"
+category = "config"
+extensions = ["mk", "mak", "make"]
+filenames = ["Makefile", "GNUmakefile"]
+interpreters = ["make", "gmake"]
+aliases = ["makefile"]
+line_comments = ["#"]
+
+[[language]]
+name = "CMake"
+category = "config"
+extensions = ["cmake"]
+filenames = ["CMakeLists.txt"]
+line_comments = ["#"]
+block_comments = [["#[[", "]]"]]
+strings = ["\""]
+multiline_strings = true
+
+[[language]]
+name = "Swift"
+extensions = ["swift"]
+interpreters = ["swift"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_line_comments = ["///"]
+doc_block_comments = ["/**"]
+nested_comments = true
+strings = ["\""]
+triple_strings = ["\"\"\""]
+
+[[language]]
+name = "Kotlin"
+extensions = ["kt", "kts", "gradle.kts"]
+interpreters = ["kotlin", "kscript"]
+aliases = ["kt"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_block_comments = ["/**"]
+nested_comments = true
+strings = ["\"", "'"]
+triple_strings = ["\"\"\""]
+
+[[language]]
+name = "Dart"
+extensions = ["dart"]
+interpreters = ["dart"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_line_comments = ["///"]
+doc_block_comments = ["/**"]
+nested_comments = true
+strings = ["\"", "'"]
+triple_strings = ["\"\"\"", "'''"]
+
+[[language]]
+name = "Zig"
+extensions = ["zig", "zon"]
+line_comments = ["//"]
+doc_line_comments = ["///", "//!"]
+strings = ["\"", "'"]
+
+[[language]]
+name = "Objective-C"
+extensions = ["m", "h"]
+aliases = ["objc"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_line_comments = ["///"]
+doc_block_comments = ["/**"]
+strings = ["\""]
+quirks = ["char_literals"]
+
+[[language]]
+name = "Objective-C++"
+extensions = ["mm"]
+aliases = ["objcpp", "objc++"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_line_comments = ["///"]
+doc_block_comments = ["/**"]
+strings = ["\""]
+quirks = ["char_literals"]
+
+[[language]]
+name = "Scala"
+extensions = ["scala", "sc", "sbt"]
+interpreters = ["scala"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_block_comments = ["/**"]
+nested_comments = true
+strings = ["\""]
+triple_strings = ["\"\"\""]
+quirks = ["char_literals"]
+
+[[language]]
+name = "Groovy"
+extensions = ["groovy", "gradle", "gvy"]
+filenames = ["Jenkinsfile"]
+interpreters = ["groovy"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_block_comments = ["/**"]
+strings = ["\"", "'"]
+triple_strings = ["\"\"\"", "'''"]
+
+[[language]]
+name = "Solidity"
+extensions = ["sol"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_line_comments = ["///"]
+doc_block_comments = ["/**"]
+strings = ["\"", "'"]
+
+[[language]]
+name = "Move"
+extensions = ["move"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_line_comments = ["///"]
+doc_block_comments = ["/**"]
+nested_comments = true
+strings = ["\""]
+
+[[language]]
+name = "Cairo"
+extensions = ["cairo"]
+line_comments = ["//"]
+doc_line_comments = ["///", "//!"]
+strings = ["\"", "'"]
+
+[[language]]
+name = "WGSL"
+extensions = ["wgsl"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+nested_comments = true
+
+[[language]]
+name = "GLSL"
+extensions = ["glsl", "vert", "frag", "geom", "comp", "tesc", "tese"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+
+[[language]]
+name = "HLSL"
+extensions = ["hlsl", "hlsli", "fx"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+strings = ["\""]
+
+[[language]]
+name = "Metal"
+extensions = ["metal"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+strings = ["\""]
+
+[[language]]
+name = "CUDA"
+extensions = ["cu", "cuh"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_line_comments = ["///"]
+doc_block_comments = ["/**"]
+strings = ["\""]
+quirks = ["char_literals"]
+
+[[language]]
+name = "OpenCL"
+extensions = ["cl"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+strings = ["\"", "'"]
+
+[[language]]
+name = "Protobuf"
+extensions = ["proto"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+strings = ["\"", "'"]
+
+[[language]]
+name = "Thrift"
+extensions = ["thrift"]
+line_comments = ["//", "#"]
+block_comments = [["/*", "*/"]]
+doc_block_comments = ["/**"]
+strings = ["\"", "'"]
+
+[[language]]
+name = "FlatBuffers"
+extensions = ["fbs"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_line_comments = ["///"]
+strings = ["\""]
+
+[[language]]
+name = "QML"
+extensions = ["qml"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+strings = ["\"", "'"]
+
+[[language]]
+name = "Haxe"
+extensions = ["hx"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_block_comments = ["/**"]
+strings = ["\"", "'"]
+
+[[language]]
+name = "Hack"
+extensions = ["hack", "hhi"]
+line_comments = ["//", "#"]
+block_comments = [["/*", "*/"]]
+doc_block_comments = ["/**"]
+strings = ["\"", "'"]
+multiline_strings = true
+
+[[language]]
+name = "Vala"
+extensions = ["vala", "vapi"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_block_comments = ["/**"]
+strings = ["\"", "'"]
+triple_strings = ["\"\"\""]
+
+[[language]]
+name = "Pony"
+extensions = ["pony"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+nested_comments = true
+strings = ["\"", "'"]
+triple_strings = ["\"\"\""]
+
+[[language]]
+name = "Chapel"
+extensions = ["chpl"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+nested_comments = true
+strings = ["\"", "'"]
+
+[[language]]
+name = "Ballerina"
+extensions = ["bal"]
+line_comments = ["//"]
+strings = ["\""]
+raw_strings = ["`"]
+
+[[language]]
+name = "Odin"
+extensions = ["odin"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+nested_comments = true
+strings = ["\"", "'"]
+raw_strings = ["`"]
+
+[[language]]
+name = "Hare"
+extensions = ["ha"]
+line_comments = ["//"]
+strings = ["\"", "'"]
+raw_strings = ["`"]
+
+[[language]]
+name = "Carbon"
+extensions = ["carbon"]
+line_comments = ["//"]
+strings = ["\""]
+triple_strings = ["'''"]
+
+[[language]]
+name = "Koka"
+extensions = ["kk"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_line_comments = ["///"]
+nested_comments = true
+strings = ["\""]
+
+[[language]]
+name = "ActionScript"
+extensions = ["as"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_block_comments = ["/**"]
+strings = ["\"", "'"]
+
+[[language]]
+name = "Arduino"
+extensions = ["ino"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_line_comments = ["///"]
+doc_block_comments = ["/**"]
+strings = ["\"", "'"]
+
+[[language]]
+name = "Processing"
+extensions = ["pde"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_block_comments = ["/**"]
+strings = ["\"", "'"]
+
+[[language]]
+name = "V"
+extensions = ["v", "vsh", "vv"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+nested_comments = true
+strings = ["\"", "'"]
+
+[[language]]
+name = "D"
+extensions = ["d", "di"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"], ["/+", "+/"]]
+doc_line_comments = ["///"]
+doc_block_comments = ["/**", "/++"]
+strings = ["\"", "'"]
+raw_strings = ["`"]
+
+[[language]]
+name = "Prisma"
+extensions = ["prisma"]
+line_comments = ["//"]
+doc_line_comments = ["///"]
+strings = ["\""]
+
+[[language]]
+name = "Cue"
+category = "config"
+extensions = ["cue"]
+line_comments = ["//"]
+strings = ["\"", "'"]
+triple_strings = ["\"\"\"", "'''"]
+
+[[language]]
+name = "MLIR"
+extensions = ["mlir"]
+line_comments = ["//"]
+strings = ["\""]
+
+[[language]]
+name = "Cypher"
+extensions = ["cypher", "cyp"]
+line_comments = ["//"]
+strings = ["\"", "'"]
+
+[[language]]
+name = "Bash"
+extensions = ["bash"]
+filenames = [".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".envrc"]
+interpreters = ["bash"]
+line_comments = ["#"]
+strings = ["\""]
+multiline_strings = true
+raw_strings = ["'"]
+quirks = ["heredoc", "hash_needs_space"]
+
+[[language]]
+name = "Zsh"
+extensions = ["zsh"]
+filenames = [".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout"]
+interpreters = ["zsh"]
+line_comments = ["#"]
+strings = ["\""]
+multiline_strings = true
+raw_strings = ["'"]
+quirks = ["heredoc", "hash_needs_space"]
+
+[[language]]
+name = "Csh"
+extensions = ["csh", "tcsh"]
+filenames = [".cshrc", ".tcshrc"]
+interpreters = ["csh", "tcsh"]
+line_comments = ["#"]
+strings = ["\""]
+multiline_strings = true
+raw_strings = ["'"]
+quirks = ["heredoc", "hash_needs_space"]
+
+[[language]]
+name = "Fish"
+extensions = ["fish"]
+interpreters = ["fish"]
+line_comments = ["#"]
+strings = ["\"", "'"]
+multiline_strings = true
+quirks = ["hash_needs_space"]
+
+[[language]]
+name = "Nushell"
+extensions = ["nu"]
+interpreters = ["nu"]
+aliases = ["nu"]
+line_comments = ["#"]
+strings = ["\""]
+raw_strings = ["'", "`"]
+
+[[language]]
+name = "PowerShell"
+extensions = ["ps1", "psm1", "psd1"]
+interpreters = ["pwsh", "powershell"]
+aliases = ["ps1", "pwsh", "posh"]
+line_comments = ["#"]
+block_comments = [["<#", "#>"]]
+strings = ["\""]
+multiline_strings = true
+raw_strings = ["'"]
+
+[[language]]
+name = "Batch"
+extensions = ["bat", "cmd"]
+aliases = ["bat", "cmd", "dosbatch"]
+line_comments = ["REM ", "rem ", "::", "@REM "]
+strings = ["\""]
+quirks = ["comment_at_line_start"]
+
+[[language]]
+name = "Lua"
+extensions = ["lua"]
+interpreters = ["lua", "luajit"]
+line_comments = ["--"]
+block_comments = [["--[[", "]]"]]
+doc_line_comments = ["---"]
+strings = ["\"", "'"]
+
+[[language]]
+name = "R"
+extensions = ["r"]
+interpreters = ["Rscript"]
+line_comments = ["#"]
+doc_line_comments = ["#'"]
+strings = ["\"", "'"]
+multiline_strings = true
+
+[[language]]
+name = "Julia"
+extensions = ["jl"]
+interpreters = ["julia"]
+aliases = ["jl"]
+line_comments = ["#"]
+block_comments = [["#=", "=#"]]
+nested_comments = true
+strings = ["\""]
+multiline_strings = true
+triple_strings = ["\"\"\""]
+quirks = ["char_literals"]
+
+[[language]]
+name = "Mojo"
+extensions = ["mojo"]
+interpreters = ["mojo"]
+line_comments = ["#"]
+strings = ["\"", "'"]
+triple_strings = ["\"\"\"", "'''"]
+quirks = ["python_doc"]
+
+[[language]]
+name = "Cython"
+extensions = ["pyx", "pxd", "pxi"]
+line_comments = ["#"]
+strings = ["\"", "'"]
+triple_strings = ["\"\"\"", "'''"]
+quirks = ["python_doc"]
+
+[[language]]
+name = "Elixir"
+extensions = ["ex", "exs"]
+interpreters = ["elixir"]
+aliases = ["ex"]
+line_comments = ["#"]
+strings = ["\"", "'"]
+multiline_strings = true
+triple_strings = ["\"\"\"", "'''"]
+quirks = ["elixir_doc"]
+
+[[language]]
+name = "Crystal"
+extensions = ["cr"]
+interpreters = ["crystal"]
+line_comments = ["#"]
+strings = ["\"", "'"]
+multiline_strings = true
+quirks = ["heredoc"]
+
+[[language]]
+name = "Nim"
+extensions = ["nim", "nims", "nimble"]
+line_comments = ["#"]
+block_comments = [["#[", "]#"]]
+doc_line_comments = ["##"]
+nested_comments = true
+strings = ["\""]
+triple_strings = ["\"\"\""]
+
+[[language]]
+name = "CoffeeScript"
+extensions = ["coffee"]
+interpreters = ["coffee"]
+line_comments = ["#"]
+block_comments = [["###", "###"]]
+strings = ["\"", "'"]
+multiline_strings = true
+triple_strings = ["\"\"\"", "'''"]
+
+[[language]]
+name = "LiveScript"
+extensions = ["ls"]
+line_comments = ["#"]
+block_comments = [["/*", "*/"]]
+strings = ["\"", "'"]
+multiline_strings = true
+
+[[language]]
+name = "Raku"
+extensions = ["raku", "rakumod", "rakutest", "p6", "pm6", "pl6"]
+interpreters = ["raku", "perl6"]
+line_comments = ["#"]
+strings = ["\"", "'"]
+multiline_strings = true
+
+[[language]]
+name = "Awk"
+extensions = ["awk"]
+interpreters = ["awk", "gawk", "mawk", "nawk"]
+line_comments = ["#"]
+strings = ["\""]
+
+[[language]]
+name = "Sed"
+extensions = ["sed"]
+interpreters = ["sed"]
+line_comments = ["#"]
+
+[[language]]
+name = "Vim Script"
+extensions = ["vim"]
+filenames = [".vimrc", "_vimrc", ".gvimrc"]
+aliases = ["vim", "viml"]
+line_comments = ["\""]
+strings = ["'"]
+quirks = ["comment_at_line_start"]
+
+[[language]]
+name = "Tcl"
+extensions = ["tcl", "tk"]
+interpreters = ["tclsh", "wish"]
+line_comments = ["#"]
+strings = ["\""]
+quirks = ["comment_at_line_start"]
+
+[[language]]
+name = "AppleScript"
+extensions = ["applescript"]
+interpreters = ["osascript"]
+line_comments = ["--", "#"]
+block_comments = [["(*", "*)"]]
+nested_comments = true
+strings = ["\""]
+
+[[language]]
+name = "AutoHotkey"
+extensions = ["ahk"]
+line_comments = [";"]
+block_comments = [["/*", "*/"]]
+strings = ["\""]
+
+[[language]]
+name = "Gnuplot"
+extensions = ["gp", "gnuplot", "plt"]
+interpreters = ["gnuplot"]
+line_comments = ["#"]
+strings = ["\"", "'"]
+
+[[language]]
+name = "Puppet"
+category = "config"
+extensions = ["pp"]
+line_comments = ["#"]
+block_comments = [["/*", "*/"]]
+strings = ["\"", "'"]
+multiline_strings = true
+
+[[language]]
+name = "Hy"
+extensions = ["hy"]
+interpreters = ["hy"]
+line_comments = [";"]
+strings = ["\""]
+multiline_strings = true
+
+[[language]]
+name = "Erlang"
+extensions = ["erl", "hrl", "escript"]
+filenames = ["rebar.config"]
+interpreters = ["escript"]
+aliases = ["erl"]
+line_comments = ["%"]
+strings = ["\""]
+
+[[language]]
+name = "Gleam"
+extensions = ["gleam"]
+line_comments = ["//"]
+doc_line_comments = ["///", "////"]
+strings = ["\""]
+
+[[language]]
+name = "Haskell"
+extensions = ["hs", "hsc"]
+interpreters = ["runghc", "runhaskell"]
+aliases = ["hs"]
+line_comments = ["--"]
+block_comments = [["{-", "-}"]]
+doc_line_comments = ["-- |", "-- ^"]
+doc_block_comments = ["{-|"]
+nested_comments = true
+strings = ["\""]
+quirks = ["char_literals"]
+
+[[language]]
+name = "OCaml"
+extensions = ["ml", "mli"]
+interpreters = ["ocaml"]
+block_comments = [["(*", "*)"]]
+doc_block_comments = ["(**"]
+nested_comments = true
+strings = ["\""]
+quirks = ["char_literals"]
+
+[[language]]
+name = "F#"
+extensions = ["fs", "fsi", "fsx"]
+aliases = ["fsharp", "fs"]
+line_comments = ["//"]
+block_comments = [["(*", "*)"]]
+doc_line_comments = ["///"]
+nested_comments = true
+strings = ["\""]
+triple_strings = ["\"\"\""]
+quirks = ["char_literals"]
+
+[[language]]
+name = "F*"
+extensions = ["fst", "fsti"]
+line_comments = ["//"]
+block_comments = [["(*", "*)"]]
+nested_comments = true
+strings = ["\""]
+
+[[language]]
+name = "ReasonML"
+extensions = ["re", "rei"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_block_comments = ["/**"]
+strings = ["\""]
+quirks = ["char_literals"]
+
+[[language]]
+name = "ReScript"
+extensions = ["res", "resi"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_block_comments = ["/**"]
+strings = ["\""]
+raw_strings = ["`"]
+quirks = ["char_literals"]
+
+[[language]]
+name = "Elm"
+extensions = ["elm"]
+line_comments = ["--"]
+block_comments = [["{-", "-}"]]
+doc_block_comments = ["{-|"]
+nested_comments = true
+strings = ["\""]
+triple_strings = ["\"\"\""]
+quirks = ["char_literals"]
+
+[[language]]
+name = "PureScript"
+extensions = ["purs"]
+line_comments = ["--"]
+block_comments = [["{-", "-}"]]
+doc_line_comments = ["-- |"]
+doc_block_comments = ["{-|"]
+nested_comments = true
+strings = ["\""]
+triple_strings = ["\"\"\""]
+quirks = ["char_literals"]
+
+[[language]]
+name = "Idris"
+extensions = ["idr"]
+line_comments = ["--", "|||"]
+block_comments = [["{-", "-}"]]
+doc_line_comments = ["|||"]
+nested_comments = true
+strings = ["\""]
+quirks = ["char_literals"]
+
+[[language]]
+name = "Agda"
+extensions = ["agda"]
+line_comments = ["--"]
+block_comments = [["{-", "-}"]]
+nested_comments = true
+strings = ["\""]
+quirks = ["char_literals"]
+
+[[language]]
+name = "Lean"
+extensions = ["lean"]
+line_comments = ["--"]
+block_comments = [["/-", "-/"]]
+doc_block_comments = ["/--", "/-!"]
+nested_comments = true
+strings = ["\""]
+quirks = ["char_literals"]
+
+[[language]]
+name = "Coq"
+extensions = ["v"]
+aliases = ["rocq"]
+block_comments = [["(*", "*)"]]
+doc_block_comments = ["(**"]
+nested_comments = true
+strings = ["\""]
+
+[[language]]
+name = "Roc"
+extensions = ["roc"]
+line_comments = ["#"]
+doc_line_comments = ["##"]
+strings = ["\""]
+triple_strings = ["\"\"\""]
+
+[[language]]
+name = "Clojure"
+extensions = ["clj", "cljs", "cljc", "edn"]
+aliases = ["clj"]
+line_comments = [";"]
+strings = ["\""]
+multiline_strings = true
+
+[[language]]
+name = "Racket"
+extensions = ["rkt"]
+interpreters = ["racket"]
+line_comments = [";"]
+block_comments = [["#|", "|#"]]
+nested_comments = true
+strings = ["\""]
+multiline_strings = true
+
+[[language]]
+name = "Scheme"
+extensions = ["scm", "ss", "sld"]
+interpreters = ["guile", "csi"]
+line_comments = [";"]
+block_comments = [["#|", "|#"]]
+nested_comments = true
+strings = ["\""]
+multiline_strings = true
+
+[[language]]
+name = "Common Lisp"
+extensions = ["lisp", "lsp", "asd"]
+interpreters = ["sbcl", "clisp"]
+aliases = ["lisp", "cl"]
+line_comments = [";"]
+block_comments = [["#|", "|#"]]
+nested_comments = true
+strings = ["\""]
+multiline_strings = true
+
+[[language]]
+name = "Emacs Lisp"
+extensions = ["el"]
+filenames = [".emacs"]
+aliases = ["elisp", "emacs-lisp"]
+line_comments = [";"]
+strings = ["\""]
+multiline_strings = true
+
+[[language]]
+name = "Fennel"
+extensions = ["fnl"]
+interpreters = ["fennel"]
+line_comments = [";"]
+strings = ["\""]
+multiline_strings = true
+
+[[language]]
+name = "Janet"
+extensions = ["janet"]
+interpreters = ["janet"]
+line_comments = ["#"]
+strings = ["\""]
+multiline_strings = true
+raw_strings = ["`"]
+
+[[language]]
+name = "Mathematica"
+extensions = ["wl", "wls"]
+aliases = ["wolfram"]
+block_comments = [["(*", "*)"]]
+nested_comments = true
+strings = ["\""]
+multiline_strings = true
+
+[[language]]
+name = "MATLAB"
+extensions = ["m"]
+line_comments = ["%"]
+block_comments = [["%{", "%}"]]
+strings = ["\""]
+
+[[language]]
+name = "Prolog"
+extensions = ["pl", "pro", "prolog"]
+line_comments = ["%"]
+block_comments = [["/*", "*/"]]
+strings = ["\"", "'"]
+multiline_strings = true
+
+[[language]]
+name = "Smalltalk"
+extensions = ["st", "gst"]
+block_comments = [["\"", "\""]]
+strings = ["'"]
+multiline_strings = true
+
+[[language]]
+name = "Forth"
+extensions = ["fth", "forth", "4th", "frt"]
+line_comments = ["\\ "]
+block_comments = [["( ", ")"]]
+
+[[language]]
+name = "WebAssembly"
+extensions = ["wat", "wast"]
+aliases = ["wasm"]
+line_comments = [";;"]
+block_comments = [["(;", ";)"]]
+nested_comments = true
+strings = ["\""]
+
+[[language]]
+name = "LLVM IR"
+extensions = ["ll"]
+aliases = ["llvm"]
+line_comments = [";"]
+strings = ["\""]
+
+[[language]]
+name = "Verilog"
+extensions = ["v", "vh"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+strings = ["\""]
+
+[[language]]
+name = "SystemVerilog"
+extensions = ["sv", "svh"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+strings = ["\""]
+
+[[language]]
+name = "VHDL"
+extensions = ["vhd", "vhdl"]
+line_comments = ["--"]
+block_comments = [["/*", "*/"]]
+strings = ["\""]
+
+[[language]]
+name = "Assembly"
+extensions = ["asm", "s"]
+aliases = ["asm", "nasm"]
+line_comments = [";", "//"]
+block_comments = [["/*", "*/"]]
+strings = ["\"", "'"]
+
+[[language]]
+name = "Fortran"
+extensions = ["f", "f77", "f90", "f95", "f03", "f08", "for"]
+line_comments = ["!"]
+strings = ["\"", "'"]
+
+[[language]]
+name = "COBOL"
+extensions = ["cob", "cbl", "cobol", "cpy"]
+line_comments = ["*>"]
+strings = ["\"", "'"]
+
+[[language]]
+name = "Pascal"
+extensions = ["pas", "dpr", "lpr"]
+aliases = ["delphi"]
+line_comments = ["//"]
+block_comments = [["{", "}"], ["(*", "*)"]]
+strings = ["'"]
+
+[[language]]
+name = "Ada"
+extensions = ["adb", "ads", "ada"]
+line_comments = ["--"]
+strings = ["\""]
+
+[[language]]
+name = "Visual Basic"
+extensions = ["vb", "bas"]
+line_comments = ["'"]
+strings = ["\""]
+
+[[language]]
+name = "VBScript"
+extensions = ["vbs"]
+aliases = ["vbs"]
+line_comments = ["'"]
+strings = ["\""]
+
+[[language]]
+name = "Apex"
+extensions = ["apex", "trigger"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+doc_block_comments = ["/**"]
+strings = ["'"]
+
+[[language]]
+name = "SAS"
+extensions = ["sas"]
+block_comments = [["/*", "*/"]]
+strings = ["\"", "'"]
+
+[[language]]
+name = "SQL"
+extensions = ["sql"]
+line_comments = ["--"]
+block_comments = [["/*", "*/"]]
+strings = ["'", "\""]
+
+[[language]]
+name = "PL/SQL"
+extensions = ["pks", "pkb", "plsql"]
+line_comments = ["--"]
+block_comments = [["/*", "*/"]]
+strings = ["'", "\""]
+
+[[language]]
+name = "SPARQL"
+extensions = ["rq", "sparql"]
+line_comments = ["#"]
+strings = ["\"", "'"]
+
+[[language]]
+name = "GraphQL"
+extensions = ["graphql", "gql", "graphqls"]
+aliases = ["gql"]
+line_comments = ["#"]
+strings = ["\""]
+triple_strings = ["\"\"\""]
+
+[[language]]
+name = "Cap'n Proto"
+extensions = ["capnp"]
+line_comments = ["#"]
+strings = ["\""]
+
+[[language]]
+name = "Rego"
+extensions = ["rego"]
+line_comments = ["#"]
+strings = ["\""]
+raw_strings = ["`"]
+
+[[language]]
+name = "Vue"
+category = "markup"
+extensions = ["vue"]
+block_comments = [["<!--", "-->"]]
+embedded = "html"
+
+[[language]]
+name = "Svelte"
+category = "markup"
+extensions = ["svelte"]
+block_comments = [["<!--", "-->"]]
+embedded = "html"
+
+[[language]]
+name = "Astro"
+category = "markup"
+extensions = ["astro"]
+block_comments = [["<!--", "-->"]]
+embedded = "html"
+
+[[language]]
+name = "HEEx"
+category = "markup"
+extensions = ["heex"]
+block_comments = [["<%!--", "--%>"], ["<!--", "-->"]]
+embedded = "html"
+
+[[language]]
+name = "Handlebars"
+category = "markup"
+extensions = ["hbs", "handlebars"]
+block_comments = [["{{!--", "--}}"], ["{{!", "}}"], ["<!--", "-->"]]
+embedded = "html"
+
+[[language]]
+name = "Mustache"
+category = "markup"
+extensions = ["mustache"]
+block_comments = [["{{!", "}}"], ["<!--", "-->"]]
+embedded = "html"
+
+[[language]]
+name = "Jinja"
+category = "markup"
+extensions = ["j2", "jinja", "jinja2"]
+block_comments = [["{#", "#}"], ["<!--", "-->"]]
+embedded = "html"
+
+[[language]]
+name = "Twig"
+category = "markup"
+extensions = ["twig", "html.twig"]
+block_comments = [["{#", "#}"], ["<!--", "-->"]]
+embedded = "html"
+
+[[language]]
+name = "Nunjucks"
+category = "markup"
+extensions = ["njk"]
+block_comments = [["{#", "#}"], ["<!--", "-->"]]
+embedded = "html"
+
+[[language]]
+name = "Liquid"
+category = "markup"
+extensions = ["liquid"]
+block_comments = [["<!--", "-->"]]
+embedded = "html"
+
+[[language]]
+name = "EJS"
+category = "markup"
+extensions = ["ejs"]
+block_comments = [["<%#", "%>"], ["<!--", "-->"]]
+embedded = "html"
+
+[[language]]
+name = "ERB"
+category = "markup"
+extensions = ["erb", "html.erb"]
+block_comments = [["<%#", "%>"], ["<!--", "-->"]]
+embedded = "html"
+
+[[language]]
+name = "Blade"
+category = "markup"
+extensions = ["blade.php"]
+block_comments = [["{{--", "--}}"], ["<!--", "-->"]]
+embedded = "html"
+
+[[language]]
+name = "Razor"
+category = "markup"
+extensions = ["cshtml", "razor"]
+block_comments = [["@*", "*@"], ["<!--", "-->"]]
+embedded = "html"
+
+[[language]]
+name = "Pug"
+category = "markup"
+extensions = ["pug", "jade"]
+line_comments = ["//-", "//"]
+
+[[language]]
+name = "Haml"
+category = "markup"
+extensions = ["haml"]
+line_comments = ["-#", "/"]
+quirks = ["comment_at_line_start"]
+
+[[language]]
+name = "Slim"
+category = "markup"
+extensions = ["slim"]
+line_comments = ["/"]
+quirks = ["comment_at_line_start"]
+
+[[language]]
+name = "XAML"
+category = "markup"
+extensions = ["xaml"]
+block_comments = [["<!--", "-->"]]
+
+[[language]]
+name = "MDX"
+category = "prose"
+extensions = ["mdx"]
+block_comments = [["<!--", "-->"]]
+embedded = "markdown"
+
+[[language]]
+name = "R Markdown"
+category = "prose"
+extensions = ["rmd"]
+aliases = ["rmd"]
+block_comments = [["<!--", "-->"]]
+embedded = "markdown"
+
+[[language]]
+name = "Quarto"
+category = "prose"
+extensions = ["qmd"]
+aliases = ["qmd"]
+block_comments = [["<!--", "-->"]]
+embedded = "markdown"
+
+[[language]]
+name = "SCSS"
+category = "markup"
+extensions = ["scss"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+strings = ["\"", "'"]
+
+[[language]]
+name = "Sass"
+category = "markup"
+extensions = ["sass"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+strings = ["\"", "'"]
+
+[[language]]
+name = "Less"
+category = "markup"
+extensions = ["less"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+strings = ["\"", "'"]
+
+[[language]]
+name = "Stylus"
+category = "markup"
+extensions = ["styl", "stylus"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+strings = ["\"", "'"]
+
+[[language]]
+name = "Gherkin"
+category = "markup"
+extensions = ["feature"]
+aliases = ["cucumber"]
+line_comments = ["#"]
+quirks = ["comment_at_line_start"]
+
+[[language]]
+name = "LaTeX"
+category = "prose"
+extensions = ["tex", "sty", "cls", "ltx"]
+aliases = ["tex"]
+line_comments = ["%"]
+
+[[language]]
+name = "BibTeX"
+category = "prose"
+extensions = ["bib"]
+line_comments = ["%"]
+
+[[language]]
+name = "Typst"
+category = "prose"
+extensions = ["typ"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+nested_comments = true
+strings = ["\""]
+
+[[language]]
+name = "Org"
+category = "prose"
+extensions = ["org"]
+
+[[language]]
+name = "Textile"
+category = "prose"
+extensions = ["textile"]
+
+[[language]]
+name = "JSONC"
+category = "config"
+extensions = ["jsonc"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+strings = ["\""]
+
+[[language]]
+name = "JSON5"
+category = "config"
+extensions = ["json5"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+strings = ["\"", "'"]
+
+[[language]]
+name = "HCL"
+category = "config"
+extensions = ["hcl", "tf", "tfvars"]
+aliases = ["terraform", "tf"]
+line_comments = ["#", "//"]
+block_comments = [["/*", "*/"]]
+strings = ["\""]
+quirks = ["heredoc"]
+
+[[language]]
+name = "Nix"
+category = "config"
+extensions = ["nix"]
+line_comments = ["#"]
+block_comments = [["/*", "*/"]]
+strings = ["\""]
+multiline_strings = true
+
+[[language]]
+name = "Meson"
+category = "config"
+filenames = ["meson.build", "meson_options.txt", "meson.options"]
+line_comments = ["#"]
+strings = ["'"]
+triple_strings = ["'''"]
+
+[[language]]
+name = "Ninja"
+category = "config"
+extensions = ["ninja"]
+line_comments = ["#"]
+
+[[language]]
+name = "Nginx"
+category = "config"
+extensions = ["nginx"]
+filenames = ["nginx.conf"]
+line_comments = ["#"]
+strings = ["\"", "'"]
+quirks = ["hash_needs_space"]
+
+[[language]]
+name = "Systemd"
+category = "config"
+extensions = ["service", "socket", "timer", "target", "mount", "automount", "path", "slice", "scope"]
+line_comments = ["#", ";"]
+quirks = ["comment_at_line_start"]
+
+[[language]]
+name = "Properties"
+category = "config"
+extensions = ["properties"]
+line_comments = ["#", "!"]
+quirks = ["comment_at_line_start"]
+
+[[language]]
+name = "Dotenv"
+category = "config"
+filenames = [".env", ".env.example", ".env.local", ".env.development", ".env.production", ".env.test"]
+aliases = ["env"]
+line_comments = ["#"]
+strings = ["\"", "'"]
+multiline_strings = true
+quirks = ["hash_needs_space"]
+
+[[language]]
+name = "EditorConfig"
+category = "config"
+filenames = [".editorconfig"]
+line_comments = [";", "#"]
+
+[[language]]
+name = "Ignore List"
+category = "config"
+filenames = [".gitignore", ".dockerignore", ".npmignore", ".eslintignore", ".prettierignore", ".gcloudignore", ".vercelignore"]
+aliases = ["gitignore"]
+line_comments = ["#"]
+quirks = ["comment_at_line_start"]
+
+[[language]]
+name = "Git Config"
+category = "config"
+filenames = [".gitattributes", ".gitmodules", ".gitconfig"]
+aliases = ["gitconfig"]
+line_comments = ["#", ";"]
+strings = ["\""]
+
+[[language]]
+name = "Dhall"
+category = "config"
+extensions = ["dhall"]
+line_comments = ["--"]
+block_comments = [["{-", "-}"]]
+nested_comments = true
+strings = ["\""]
+
+[[language]]
+name = "Jsonnet"
+category = "config"
+extensions = ["jsonnet", "libsonnet"]
+line_comments = ["//", "#"]
+block_comments = [["/*", "*/"]]
+strings = ["\"", "'"]
+triple_strings = ["|||"]
+
+[[language]]
+name = "KDL"
+category = "config"
+extensions = ["kdl"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+nested_comments = true
+strings = ["\""]
+
+[[language]]
+name = "RON"
+category = "config"
+extensions = ["ron"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+nested_comments = true
+strings = ["\""]
+quirks = ["rust_raw", "char_literals"]
+
+[[language]]
+name = "Bicep"
+category = "config"
+extensions = ["bicep", "bicepparam"]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+strings = ["'"]
+triple_strings = ["'''"]
+
+[[language]]
+name = "Diff"
+category = "data"
+extensions = ["diff", "patch"]
+aliases = ["patch", "udiff"]
+
+[[language]]
+name = "CSV"
+category = "data"
+extensions = ["csv"]
+
+[[language]]
+name = "TSV"
+category = "data"
+extensions = ["tsv"]
