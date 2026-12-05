@@ -30,6 +30,7 @@ impl Default for HotspotOptions {
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct HotspotEntry {
+    #[serde(serialize_with = "crate::serialize_path::path")]
     pub path: PathBuf,
     pub language: String,
     pub commits: u64,

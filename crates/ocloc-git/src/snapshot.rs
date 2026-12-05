@@ -13,6 +13,9 @@ use std::{
 
 #[derive(Debug, Clone, Default)]
 pub struct SnapshotFilter {
+    pub min_size: Option<u64>,
+    pub max_size: Option<u64>,
+    pub exclude_languages: Option<HashSet<String>>,
     pub extensions: Option<HashSet<String>>,
     pub languages: Option<HashSet<String>>,
     pub pathspecs: Vec<String>,
@@ -20,6 +23,7 @@ pub struct SnapshotFilter {
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct SnapshotFile {
+    #[serde(serialize_with = "crate::serialize_path::path")]
     pub path: PathBuf,
     pub language: String,
     pub report: FileReport,
@@ -71,28 +75,41 @@ pub(crate) fn matches_path(
     }) {
         return Ok(false);
     }
-    if patterns.is_empty() {
-        return Ok(true);
-    }
-    let patterns = patterns
-        .iter()
-        .map(|p| gix::pathspec::parse(p.as_bytes().as_bstr(), Default::default()))
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(err)?;
-    if patterns.iter().any(|p| !p.attributes.is_empty()) {
-        return Err(err("attribute pathspecs are not supported"));
-    }
-    let mut search =
-        gix::pathspec::Search::from_specs(patterns, None, r.workdir().unwrap_or(r.git_dir()))
-            .map_err(err)?;
-    Ok(search
-        .pattern_matching_relative_path(
-            gix::path::into_bstr(path).map_err(err)?.as_ref(),
-            Some(false),
-            &mut |_, _, _, _| false,
-        )
-        .is_some_and(|m| !m.is_excluded()))
+    PathMatcher::new(r, patterns)?.matches(path)
 }
+pub(crate) struct PathMatcher(Option<gix::pathspec::Search>);
+impl PathMatcher {
+    pub(crate) fn new(r: &gix::Repository, patterns: &[String]) -> Result<Self> {
+        if patterns.is_empty() {
+            return Ok(Self(None));
+        }
+        let patterns = patterns
+            .iter()
+            .map(|p| gix::pathspec::parse(p.as_bytes().as_bstr(), Default::default()))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)?;
+        if patterns.iter().any(|p| !p.attributes.is_empty()) {
+            return Err(err("attribute pathspecs are not supported"));
+        }
+        Ok(Self(Some(
+            gix::pathspec::Search::from_specs(patterns, None, r.workdir().unwrap_or(r.git_dir()))
+                .map_err(err)?,
+        )))
+    }
+    pub(crate) fn matches(&mut self, path: &Path) -> Result<bool> {
+        let Some(search) = &mut self.0 else {
+            return Ok(true);
+        };
+        Ok(search
+            .pattern_matching_relative_path(
+                gix::path::into_bstr(path).map_err(err)?.as_ref(),
+                Some(false),
+                &mut |_, _, _, _| false,
+            )
+            .is_some_and(|m| !m.is_excluded()))
+    }
+}
+
 pub fn scan_revision(
     path: &Path,
     rev: &str,
@@ -104,15 +121,30 @@ pub fn scan_revision(
     let r = shared.to_thread_local();
     let oid = repo::resolve(&r, rev)?;
     let entries: Vec<_> = repo::tree(&r, Some(oid))?.into_values().collect();
+    let mut matcher = PathMatcher::new(&r, &filter.pathspecs)?;
+    let entries = entries
+        .into_iter()
+        .filter_map(|e| match matcher.matches(e.path().expect("blob path")) {
+            Ok(true) => Some(Ok(e)),
+            Ok(false) => None,
+            Err(e) => Some(Err(e)),
+        })
+        .collect::<Result<Vec<_>>>()?;
     let rows = entries
         .par_iter()
         .map(|e| {
             let r = shared.to_thread_local();
             let p = e.path().expect("blob path");
-            if !matches_path(&r, p, &filter.extensions, &filter.pathspecs)? {
+            if !matches_path(&r, p, &filter.extensions, &[])? {
                 return Ok(None);
             }
             let bytes = e.read(&r)?;
+            let size = bytes.len() as u64;
+            if filter.min_size.is_some_and(|min| size < min)
+                || filter.max_size.is_some_and(|max| size > max)
+            {
+                return Ok(None);
+            }
             if ocloc_core::is_binary(&bytes) {
                 return Ok(None);
             }
@@ -127,8 +159,15 @@ pub fn scan_revision(
             {
                 return Ok(None);
             }
+            if filter
+                .exclude_languages
+                .as_ref()
+                .is_some_and(|s| s.contains(&language))
+            {
+                return Ok(None);
+            }
             let mut report = ocloc_core::scan_bytes(reg, lang, &bytes, opts);
-            report.class = ocloc_core::classify_file(p, &bytes, Some(lang), None);
+            report.class = reg.classify_file(p, &bytes, Some(lang), None);
             Ok(Some(SnapshotFile {
                 path: p.into(),
                 language,
@@ -139,11 +178,11 @@ pub fn scan_revision(
         .into_iter()
         .flatten()
         .collect();
-    Ok(aggregate(
-        repo::info(rev, Some(oid)),
-        rows,
-        filter.include_all_classes,
-    ))
+    let mut result = aggregate(repo::info(rev, Some(oid)), rows, filter.include_all_classes);
+    if opts.embedded == ocloc_core::EmbeddedMode::Split {
+        attribute_children(&mut result, reg, filter.include_all_classes);
+    }
+    Ok(result)
 }
 pub(crate) fn aggregate(
     revision: GitRefInfo,
@@ -212,4 +251,33 @@ pub fn compare_revisions(
         ..Default::default()
     };
     Ok(RevisionComparison { base, head, delta })
+}
+
+pub(crate) fn attribute_children(report: &mut SnapshotReport, reg: &Registry, all: bool) {
+    for file in &report.by_file {
+        for (lang, counts) in &file.report.children {
+            if let Some(class) = report
+                .by_class
+                .iter_mut()
+                .find(|c| c.class == file.report.class)
+            {
+                class.counts.merge(counts);
+            }
+            if !all && file.report.class.is_excluded_by_default() {
+                continue;
+            }
+            report.counts.merge(counts);
+            let name = reg.name(*lang);
+            if let Some(row) = report.languages.iter_mut().find(|row| row.language == name) {
+                row.counts.merge(counts);
+            } else {
+                report.languages.push(SnapshotLanguage {
+                    language: name.into(),
+                    counts: *counts,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    report.languages.sort_by(|a, b| a.language.cmp(&b.language));
 }

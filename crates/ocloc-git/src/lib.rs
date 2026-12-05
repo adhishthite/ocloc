@@ -4,6 +4,7 @@ pub mod diff;
 pub mod history;
 pub mod hotspots;
 pub mod repo;
+mod serialize_path;
 pub mod snapshot;
 
 pub use diff::*;

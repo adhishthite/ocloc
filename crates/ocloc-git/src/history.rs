@@ -2,13 +2,11 @@ use crate::{
     Result, err, repo,
     snapshot::{self, SnapshotFile, SnapshotLanguage},
 };
-use ocloc_core::{Counts, FileReport, LangId, Registry, ScanOptions};
-use rayon::prelude::*;
+use ocloc_core::{Counts, FileClass, FileReport, LangId, PathDetection, Registry, ScanOptions};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    sync::RwLock,
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -109,60 +107,70 @@ pub fn compute_history(
                 .collect();
         }
     }
-    let cache = RwLock::new(HashMap::<(gix::ObjectId, LangId), FileReport>::new());
+    let mut cache = HashMap::<(gix::ObjectId, LangId), FileReport>::new();
     let mut out = Vec::new();
     for (oid, ts, date) in selected {
         let entries: Vec<_> = repo::tree(&r, Some(oid))?.into_values().collect();
-        let jobs = entries
-            .par_iter()
-            .map(|e| {
-                let local = shared.to_thread_local();
-                let bytes = e.read(&local)?;
-                if ocloc_core::is_binary(&bytes) {
-                    return Ok(None);
+        let mut hits = 0;
+        let mut misses = 0;
+        let mut rows = Vec::new();
+        for e in &entries {
+            let p = e.path().expect("blob path");
+            let repo::Endpoint::Blob { oid, .. } = e else {
+                unreachable!()
+            };
+            let (lang, bytes) = match reg.detect_path(p) {
+                PathDetection::Matched(lang) if cache.contains_key(&(*oid, lang)) => (lang, None),
+                detection => {
+                    let bytes = e.read(&r)?;
+                    if ocloc_core::is_binary(&bytes) {
+                        continue;
+                    }
+                    let lang = match detection {
+                        PathDetection::Matched(lang) => lang,
+                        _ => {
+                            let Some(lang) = reg.detect(p, &bytes) else {
+                                continue;
+                            };
+                            lang
+                        }
+                    };
+                    (lang, Some(bytes))
                 }
-                let p = e.path().expect("blob path");
-                let Some(lang) = reg.detect(p, &bytes) else {
-                    return Ok(None);
-                };
-                let repo::Endpoint::Blob { oid, .. } = e else {
-                    unreachable!()
-                };
-                Ok(Some((p.to_path_buf(), *oid, lang, bytes)))
-            })
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
-        let blobs: HashMap<_, _> = jobs
-            .iter()
-            .map(|(_, oid, lang, bytes)| ((*oid, *lang), bytes.as_slice()))
-            .collect();
-        let misses = populate_cache(&cache, &blobs, reg, &opts.scan)?;
-        let hits = jobs.len() - misses;
-        let rows = jobs
-            .par_iter()
-            .map(|(p, oid, lang, bytes)| {
-                let mut report = cache
-                    .read()
-                    .map_err(err)?
-                    .get(&(*oid, *lang))
-                    .expect("populated cache")
-                    .clone();
-                // Classification depends on the path and must never be memoized by OID.
-                report.class = ocloc_core::classify_file(p, bytes, Some(*lang), None);
-                Ok(SnapshotFile {
-                    path: p.clone(),
-                    language: reg.name(*lang).into(),
-                    report,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let report = snapshot::aggregate(
+            };
+            let mut report = if let Some(report) = cache.get(&(*oid, lang)) {
+                hits += 1;
+                report.clone()
+            } else {
+                misses += 1;
+                let bytes = bytes.as_deref().expect("uncached blob bytes");
+                let mut report = ocloc_core::scan_bytes(reg, lang, bytes, &opts.scan);
+                // Cache content-only classification; path rules are applied below.
+                report.class = reg.classify_file(Path::new(""), bytes, Some(lang), None);
+                cache.insert((*oid, lang), report.clone());
+                report
+            };
+            let path_class = reg.classify_file(p, b"", Some(lang), None);
+            report.class = match (path_class, report.class) {
+                (FileClass::Vendored, _) => FileClass::Vendored,
+                (FileClass::Generated, _) | (_, FileClass::Generated) => FileClass::Generated,
+                (FileClass::Minified, _) | (_, FileClass::Minified) => FileClass::Minified,
+                (class, _) => class,
+            };
+            rows.push(SnapshotFile {
+                path: p.to_path_buf(),
+                language: reg.name(lang).into(),
+                report,
+            });
+        }
+        let mut report = snapshot::aggregate(
             repo::info(&oid.to_string(), Some(oid)),
             rows,
             opts.include_all_classes,
         );
+        if opts.scan.embedded == ocloc_core::EmbeddedMode::Split {
+            snapshot::attribute_children(&mut report, reg, opts.include_all_classes);
+        }
         out.push(HistoryPoint {
             oid: oid.to_string(),
             short_oid: oid.to_string()[..7].into(),
@@ -178,51 +186,4 @@ pub fn compute_history(
     }
     out.reverse();
     Ok(out)
-}
-
-// A commit supplies each OID/language pair once. Commits are processed in order,
-// so parallel workers never scan duplicate keys, and scanning holds no write lock.
-fn populate_cache(
-    cache: &RwLock<HashMap<(gix::ObjectId, LangId), FileReport>>,
-    blobs: &HashMap<(gix::ObjectId, LangId), &[u8]>,
-    reg: &Registry,
-    opts: &ScanOptions,
-) -> Result<usize> {
-    let guard = cache.read().map_err(err)?;
-    let missing: Vec<_> = blobs
-        .iter()
-        .filter(|(key, _)| !guard.contains_key(key))
-        .collect();
-    drop(guard);
-    let scanned: Vec<_> = missing
-        .par_iter()
-        .map(|(key, bytes)| (**key, ocloc_core::scan_bytes(reg, key.1, bytes, opts)))
-        .collect();
-    let count = scanned.len();
-    cache.write().map_err(err)?.extend(scanned);
-    Ok(count)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn oid_cache_scans_each_language_pair_once() {
-        let reg = Registry::builtin();
-        let lang = reg
-            .detect(Path::new("a.rs"), b"fn a() {}\n")
-            .unwrap_or(LangId(0));
-        let oid = gix::ObjectId::from_hex(b"1111111111111111111111111111111111111111").unwrap();
-        let blobs = HashMap::from([((oid, lang), b"fn a() {}\n".as_slice())]);
-        let cache = RwLock::new(HashMap::new());
-        assert_eq!(
-            populate_cache(&cache, &blobs, reg, &ScanOptions::default()).unwrap(),
-            1
-        );
-        assert_eq!(
-            populate_cache(&cache, &blobs, reg, &ScanOptions::default()).unwrap(),
-            0
-        );
-        assert_eq!(cache.read().unwrap().len(), 1);
-    }
 }

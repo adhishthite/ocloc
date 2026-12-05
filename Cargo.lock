@@ -1591,6 +1591,7 @@ dependencies = [
  "ocloc-core",
  "rayon",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]

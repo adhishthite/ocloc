@@ -98,11 +98,20 @@ pub(crate) fn tree(repo: &gix::Repository, oid: Option<gix::ObjectId>) -> Result
     Ok(entries)
 }
 pub(crate) fn index(repo: &gix::Repository) -> Result<Entries> {
+    index_entries(repo, false)
+}
+pub(crate) fn worktree_index(repo: &gix::Repository) -> Result<Entries> {
+    index_entries(repo, true)
+}
+fn index_entries(repo: &gix::Repository, include_intent: bool) -> Result<Entries> {
     let index = repo.index_or_empty().map_err(err)?;
     let mut entries = Entries::new();
     for e in index.entries() {
         if e.stage_raw() != 0 {
             return Err(err("unmerged index entries are not supported"));
+        }
+        if !include_intent && e.flags.contains(gix::index::entry::Flags::INTENT_TO_ADD) {
+            continue;
         }
         if !matches!(
             e.mode,
@@ -169,4 +178,14 @@ pub(crate) fn worktree(
         }
     }
     Ok(entries)
+}
+
+pub(crate) fn exclude_sparse(repo: &gix::Repository, entries: &mut Entries) -> Result<()> {
+    let index = repo.index_or_empty().map_err(err)?;
+    for e in index.entries() {
+        if e.flags.contains(gix::index::entry::Flags::SKIP_WORKTREE) {
+            entries.remove(gix::path::from_bstr(e.path(&index)).map_err(err)?.as_ref());
+        }
+    }
+    Ok(())
 }

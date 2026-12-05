@@ -7,7 +7,8 @@ use ocloc_core::{Counts, FileClass, LineClass, Registry, ScanOptions};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::{
-    collections::{BTreeMap, HashSet},
+    borrow::Cow,
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -114,8 +115,11 @@ pub enum DiffStatus {
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct DiffFileEntry {
+    #[serde(serialize_with = "crate::serialize_path::path")]
     pub path: PathBuf,
+    #[serde(serialize_with = "crate::serialize_path::optional")]
     pub old_path: Option<PathBuf>,
+    #[serde(serialize_with = "crate::serialize_path::optional")]
     pub new_path: Option<PathBuf>,
     pub old_language: Option<String>,
     pub new_language: Option<String>,
@@ -155,7 +159,7 @@ pub struct DiffReport {
 pub fn compute_diff(path: &Path, opts: &DiffOptions, reg: &Registry) -> Result<DiffReport> {
     let shared = repo::open(path)?;
     let r = shared.to_thread_local();
-    let (old, new, base, head) = match &opts.source {
+    let (mut old, mut new, base, head) = match &opts.source {
         DiffSource::Range { base, head } => {
             let h = head.as_deref().unwrap_or("HEAD");
             let b = base.clone().unwrap_or_else(|| format!("{h}~1"));
@@ -199,7 +203,8 @@ pub fn compute_diff(path: &Path, opts: &DiffOptions, reg: &Registry) -> Result<D
             )
         }
         DiffSource::Worktree { include_untracked } => {
-            let a = repo::index(&r)?;
+            let mut a = repo::worktree_index(&r)?;
+            repo::exclude_sparse(&r, &mut a)?;
             let b = repo::worktree(&r, &a, *include_untracked)?;
             (
                 a,
@@ -209,6 +214,18 @@ pub fn compute_diff(path: &Path, opts: &DiffOptions, reg: &Registry) -> Result<D
             )
         }
     };
+    if !opts.pathspecs.is_empty() {
+        let mut matcher = crate::snapshot::PathMatcher::new(&r, &opts.pathspecs)?;
+        for entries in [&mut old, &mut new] {
+            let mut filtered = Entries::new();
+            for (path, endpoint) in std::mem::take(entries) {
+                if matcher.matches(&path)? {
+                    filtered.insert(path, endpoint);
+                }
+            }
+            *entries = filtered;
+        }
+    }
     let changes = changes(&shared, old, new, opts.detect_renames)?;
     let rows: Vec<_> = changes
         .par_iter()
@@ -229,7 +246,6 @@ pub(crate) fn changes(
     mut new: Entries,
     renames: bool,
 ) -> Result<Vec<(Endpoint, Endpoint, DiffStatus)>> {
-    let r = shared.to_thread_local();
     let mut candidates = Vec::new();
     let mut deleted = Vec::new();
     for (p, a) in old {
@@ -252,7 +268,15 @@ pub(crate) fn changes(
         .into_par_iter()
         .map(|(a, b, s)| {
             let r = shared.to_thread_local();
-            Ok(if a.read(&r)? == b.read(&r)? {
+            let before = a.read(&r)?;
+            let after = b.read(&r)?;
+            let line_endings_only = matches!(
+                (&a, &b),
+                (Endpoint::IndexEntry { .. }, Endpoint::WorktreeFile { .. })
+            ) && !ocloc_core::is_binary(&before)
+                && !ocloc_core::is_binary(&after)
+                && normalized_crlf(&before).eq(normalized_crlf(&after));
+            Ok(if before == after || line_endings_only {
                 None
             } else {
                 Some((a, b, s))
@@ -263,50 +287,82 @@ pub(crate) fn changes(
         .flatten()
         .collect();
     let mut added: Vec<_> = new.into_values().map(Some).collect();
-    for a in deleted {
-        let mut best = None;
-        let mut best_score = 0.0;
-        if renames {
-            let before = a.read(&r)?;
-            for (i, b) in added
-                .iter()
-                .enumerate()
-                .filter_map(|(i, b)| b.as_ref().map(|b| (i, b)))
+    let mut deleted: Vec<_> = deleted.into_iter().map(Some).collect();
+    if renames {
+        // BTreeMap endpoints are path ordered. Reverse each bucket so pop() picks
+        // the first available path, independent of HashMap iteration order.
+        let mut exact = HashMap::<gix::ObjectId, Vec<usize>>::new();
+        for (i, endpoint) in added.iter().enumerate().rev() {
+            if let Some(oid) = endpoint.as_ref().and_then(endpoint_oid) {
+                exact.entry(oid).or_default().push(i);
+            }
+        }
+        for endpoint in &mut deleted {
+            if let Some(i) = endpoint
+                .as_ref()
+                .and_then(endpoint_oid)
+                .and_then(|oid| exact.get_mut(&oid))
+                .and_then(Vec::pop)
             {
-                let after = b.read(&r)?;
-                let score = if before == after {
-                    1.0
-                } else if ocloc_core::is_binary(&before) || ocloc_core::is_binary(&after) {
-                    0.0
-                } else {
-                    let input = InternedInput::new(before.as_slice(), after.as_slice());
-                    let d = Diff::compute(Algorithm::Histogram, &input);
-                    let n = input.before.len().max(input.after.len());
-                    if n == 0 {
-                        0.0
-                    } else {
-                        (input.before.len() as u32 - d.count_removals()) as f64 / n as f64
+                rows.push((
+                    endpoint.take().unwrap(),
+                    added[i].take().unwrap(),
+                    DiffStatus::Renamed,
+                ));
+            }
+        }
+        let remaining_deleted: Vec<_> = deleted
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.as_ref().map(|e| (i, e)))
+            .collect();
+        let remaining_added: Vec<_> = added
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.as_ref().map(|e| (i, e)))
+            .collect();
+        if remaining_deleted
+            .len()
+            .saturating_mul(remaining_added.len())
+            <= 25_000
+        {
+            let load = |entries: &[(usize, &Endpoint)]| -> Result<Vec<_>> {
+                entries
+                    .par_iter()
+                    .map(|(i, e)| {
+                        let bytes = e.read(&shared.to_thread_local())?;
+                        Ok((*i, LineSignature::new(&bytes)))
+                    })
+                    .collect()
+            };
+            let before = load(&remaining_deleted)?;
+            let after = load(&remaining_added)?;
+            let mut pairs = Vec::new();
+            for (i, a) in &before {
+                for (j, b) in &after {
+                    if let Some(score) = a.similarity(b) {
+                        pairs.push((score, *i, *j));
                     }
-                };
-                if score >= 0.5 && score > best_score {
-                    best = Some(i);
-                    best_score = score;
                 }
-                if score == 1.0 {
-                    break;
+            }
+            pairs.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+            for (_, i, j) in pairs {
+                if deleted[i].is_some() && added[j].is_some() {
+                    rows.push((
+                        deleted[i].take().unwrap(),
+                        added[j].take().unwrap(),
+                        DiffStatus::Renamed,
+                    ));
                 }
             }
         }
-        if let Some(i) = best {
-            rows.push((
-                a,
-                added[i].take().expect("available rename"),
-                DiffStatus::Renamed,
-            ));
-        } else {
-            rows.push((a, Endpoint::Absent, DiffStatus::Deleted));
-        }
     }
+    rows.extend(
+        deleted
+            .into_iter()
+            .flatten()
+            .map(|a| (a, Endpoint::Absent, DiffStatus::Deleted)),
+    );
     rows.extend(
         added
             .into_iter()
@@ -349,7 +405,7 @@ pub(crate) fn analyze(
         return Ok(None);
     }
     let binary = ocloc_core::is_binary(&a) || ocloc_core::is_binary(&b);
-    let class = ocloc_core::classify_file(
+    let class = reg.classify_file(
         path,
         if new.path().is_some() { &b } else { &a },
         lb.or(la),
@@ -373,7 +429,9 @@ pub(crate) fn analyze(
     // Unknown text still has physical line churn; only core controls language and lexing.
     let (ar, ac) = scan(reg, la, &a, &opts.scan);
     let (br, bc) = scan(reg, lb, &b, &opts.scan);
-    let input = InternedInput::new(a.as_slice(), b.as_slice());
+    let a_text = diff_text(&a);
+    let b_text = diff_text(&b);
+    let input = InternedInput::new(a_text.as_ref(), b_text.as_ref());
     let d = Diff::compute(Algorithm::Histogram, &input);
     let delta = &mut row.delta;
     let mut removed = Counts::default();
@@ -434,7 +492,8 @@ pub(crate) fn scan(
     if let Some(lang) = lang {
         return ocloc_core::scan_lines(reg, lang, bytes, opts);
     }
-    let classes: Vec<_> = imara_diff::sources::byte_lines(bytes)
+    let text = diff_text(bytes);
+    let classes: Vec<_> = imara_diff::sources::byte_lines(text.as_ref())
         .map(|line| {
             if line.iter().all(u8::is_ascii_whitespace) {
                 LineClass::Blank
@@ -519,4 +578,86 @@ fn aggregate(
         report.by_file = rows;
     }
     report
+}
+
+fn endpoint_oid(endpoint: &Endpoint) -> Option<gix::ObjectId> {
+    match endpoint {
+        Endpoint::Blob { oid, .. } | Endpoint::IndexEntry { oid, .. } => Some(*oid),
+        _ => None,
+    }
+}
+fn normalized_crlf(bytes: &[u8]) -> impl Iterator<Item = u8> + '_ {
+    bytes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &b)| (b != b'\r' || bytes.get(i + 1) != Some(&b'\n')).then_some(b))
+}
+// Match core's BOM decoding so histogram indices address scan_lines classes.
+fn diff_text(bytes: &[u8]) -> Cow<'_, [u8]> {
+    let be = if bytes.starts_with(&[0xff, 0xfe]) {
+        false
+    } else if bytes.starts_with(&[0xfe, 0xff]) {
+        true
+    } else {
+        return Cow::Borrowed(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes));
+    };
+    let (pairs, trailing) = bytes[2..].as_chunks::<2>();
+    let words = pairs.iter().map(|b| {
+        if be {
+            u16::from_be_bytes([b[0], b[1]])
+        } else {
+            u16::from_le_bytes([b[0], b[1]])
+        }
+    });
+    let mut text: String = char::decode_utf16(words)
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
+    if !trailing.is_empty() {
+        text.push(char::REPLACEMENT_CHARACTER);
+    }
+    Cow::Owned(text.into_bytes())
+}
+struct LineSignature {
+    bytes: usize,
+    lines: u64,
+    hashes: HashMap<u64, u32>,
+    binary: bool,
+}
+impl LineSignature {
+    fn new(bytes: &[u8]) -> Self {
+        let mut out = Self {
+            bytes: bytes.len(),
+            lines: 0,
+            hashes: HashMap::new(),
+            binary: ocloc_core::is_binary(bytes),
+        };
+        if !out.binary {
+            for line in imara_diff::sources::byte_lines(diff_text(bytes).as_ref()) {
+                let mut hash = 0xcbf29ce484222325u64;
+                for b in line.iter().filter(|b| !b.is_ascii_whitespace()) {
+                    hash = (hash ^ u64::from(*b)).wrapping_mul(0x100000001b3);
+                }
+                *out.hashes.entry(hash).or_default() += 1;
+                out.lines += 1;
+            }
+        }
+        out
+    }
+    fn similarity(&self, other: &Self) -> Option<f64> {
+        if self.binary
+            || other.binary
+            || self.bytes.saturating_mul(2) < other.bytes
+            || other.bytes.saturating_mul(2) < self.bytes
+            || self.lines + other.lines == 0
+        {
+            return None;
+        }
+        let intersection: u64 = self
+            .hashes
+            .iter()
+            .map(|(h, n)| u64::from((*n).min(*other.hashes.get(h).unwrap_or(&0))))
+            .sum();
+        let score = 2.0 * intersection as f64 / (self.lines + other.lines) as f64;
+        (score >= 0.5).then_some(score)
+    }
 }
