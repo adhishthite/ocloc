@@ -288,12 +288,12 @@ block_comments = [["/*", "*/"]]
 
 `ocloc` is organized as a 3-crate Cargo workspace:
 
-- [`crates/ocloc-core`](crates/ocloc-core/README.md) — pure, zero-Git, zero-CLI language registry & SIMD streaming scanner.
-- [`crates/ocloc-git`](crates/ocloc-git/README.md) — pure-Rust `gix` + `imara-diff` diff, snapshot, history, and hotspot engine.
+- [`crates/ocloc-core`](https://github.com/adhishthite/ocloc/blob/main/crates/ocloc-core/README.md) — pure, zero-Git, zero-CLI language registry & SIMD streaming scanner.
+- [`crates/ocloc-git`](https://github.com/adhishthite/ocloc/blob/main/crates/ocloc-git/README.md) — pure-Rust `gix` + `imara-diff` diff, snapshot, history, and hotspot engine.
 - `src/` — parallel filesystem walker, config loader, policy engine, CLI, and 7 formatters.
 
-See [documentation/ARCHITECTURE.md](documentation/ARCHITECTURE.md) for a deep dive into the v2 design and [AGENTS.md](AGENTS.md) for development, testing, and language-contribution guidelines.
+See [documentation/ARCHITECTURE.md](https://github.com/adhishthite/ocloc/blob/main/documentation/ARCHITECTURE.md) for a deep dive into the v2 design and [AGENTS.md](https://github.com/adhishthite/ocloc/blob/main/AGENTS.md) for development, testing, and language-contribution guidelines.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](https://github.com/adhishthite/ocloc/blob/main/LICENSE).

@@ -22,6 +22,14 @@ rust-version.workspace = true
 documentation.workspace = true
 keywords = ["cloc", "loc", "code", "metrics", "cli"]
 categories = ["command-line-utilities", "development-tools"]
+exclude = [
+    ".github/**",
+    "HomebrewFormula/**",
+    "scripts/**",
+    "documentation/**",
+    "Makefile",
+    "AGENTS.md",
+]
 
 [features]
 default = ["git"]

@@ -5,7 +5,11 @@ edition.workspace = true
 description = "Pure-Rust Git diff, churn, history, and hotspot intelligence powered by gix and imara-diff"
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/ocloc-git"
 rust-version.workspace = true
+keywords = ["git", "diff", "loc", "metrics", "gix"]
+categories = ["development-tools"]
 
 [dependencies]
 ocloc-core = { path = "../ocloc-core", version = "2.0.0" }

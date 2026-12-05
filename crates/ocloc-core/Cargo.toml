@@ -5,7 +5,11 @@ edition.workspace = true
 description = "Zero-allocation SIMD/SWAR byte-level lines-of-code and language detection engine"
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/ocloc-core"
 rust-version.workspace = true
+keywords = ["loc", "cloc", "parser", "simd", "code-metrics"]
+categories = ["development-tools", "parsing", "text-processing"]
 
 [dependencies]
 memchr = "2"
