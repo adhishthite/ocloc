@@ -321,27 +321,54 @@ pub(crate) fn changes(
             .enumerate()
             .filter_map(|(i, e)| e.as_ref().map(|e| (i, e)))
             .collect();
-        if remaining_deleted
-            .len()
-            .saturating_mul(remaining_added.len())
-            <= 25_000
+        // Bound blob loading independently of the number of possible pairs.
+        if !remaining_deleted.is_empty()
+            && !remaining_added.is_empty()
+            && remaining_deleted.len() <= 2_000
+            && remaining_added.len() <= 2_000
         {
             let load = |entries: &[(usize, &Endpoint)]| -> Result<Vec<_>> {
-                entries
-                    .par_iter()
-                    .map(|(i, e)| {
-                        let bytes = e.read(&shared.to_thread_local())?;
-                        Ok((*i, LineSignature::new(&bytes)))
-                    })
-                    .collect()
+                let read = |(i, e): &(usize, &Endpoint)| {
+                    let bytes = e.read(&shared.to_thread_local())?;
+                    Ok((*i, LineSignature::new(&bytes)))
+                };
+                if entries.len() > 16 {
+                    entries.par_iter().map(read).collect()
+                } else {
+                    entries.iter().map(read).collect()
+                }
             };
             let before = load(&remaining_deleted)?;
             let after = load(&remaining_added)?;
+            let mut index = HashMap::<u64, Vec<usize>>::new();
+            for (i, (_, signature)) in before.iter().enumerate() {
+                for hash in signature.hashes.keys() {
+                    index.entry(*hash).or_default().push(i);
+                }
+            }
+            // Common boilerplate cannot seed candidates, but still contributes
+            // to the exact multiset similarity of shortlisted pairs.
+            let max_postings = 16.max(before.len() / 5);
+            index.retain(|_, postings| postings.len() <= max_postings);
             let mut pairs = Vec::new();
-            for (i, a) in &before {
-                for (j, b) in &after {
-                    if let Some(score) = a.similarity(b) {
-                        pairs.push((score, *i, *j));
+            for (j, b) in &after {
+                let mut overlaps = HashMap::<usize, u64>::new();
+                for (hash, count) in &b.hashes {
+                    if let Some(postings) = index.get(hash) {
+                        for &i in postings {
+                            let a = &before[i].1;
+                            if a.comparable(b) {
+                                *overlaps.entry(i).or_default() +=
+                                    u64::from((*count).min(a.hashes[hash]));
+                            }
+                        }
+                    }
+                }
+                let mut best: Vec<_> = overlaps.into_iter().collect();
+                best.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                for (i, _) in best.into_iter().take(8) {
+                    if let Some(score) = before[i].1.similarity(b) {
+                        pairs.push((score, before[i].0, *j));
                     }
                 }
             }
@@ -633,8 +660,12 @@ impl LineSignature {
         };
         if !out.binary {
             for line in imara_diff::sources::byte_lines(diff_text(bytes).as_ref()) {
+                let line = line.trim_ascii();
+                if line.is_empty() {
+                    continue;
+                }
                 let mut hash = 0xcbf29ce484222325u64;
-                for b in line.iter().filter(|b| !b.is_ascii_whitespace()) {
+                for b in line {
                     hash = (hash ^ u64::from(*b)).wrapping_mul(0x100000001b3);
                 }
                 *out.hashes.entry(hash).or_default() += 1;
@@ -643,13 +674,17 @@ impl LineSignature {
         }
         out
     }
+    fn comparable(&self, other: &Self) -> bool {
+        !self.binary
+            && !other.binary
+            && self.bytes.saturating_mul(2) >= other.bytes
+            && other.bytes.saturating_mul(2) >= self.bytes
+            && self.lines.saturating_mul(2) >= other.lines
+            && other.lines.saturating_mul(2) >= self.lines
+            && self.lines + other.lines > 0
+    }
     fn similarity(&self, other: &Self) -> Option<f64> {
-        if self.binary
-            || other.binary
-            || self.bytes.saturating_mul(2) < other.bytes
-            || other.bytes.saturating_mul(2) < self.bytes
-            || self.lines + other.lines == 0
-        {
+        if !self.comparable(other) {
             return None;
         }
         let intersection: u64 = self

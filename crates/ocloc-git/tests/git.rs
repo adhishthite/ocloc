@@ -630,13 +630,21 @@ fn snapshot_split_includes_embedded_languages() {
 fn large_unrelated_rename_set_is_bounded() {
     let d = repo();
     let p = d.path();
-    for i in 0..200 {
-        write(p, &format!("old_{i}.rs"), format!("fn old_{i}() {{}}\n"));
+    for i in 0..400 {
+        write(
+            p,
+            &format!("old_{i}.rs"),
+            format!("fn old_{i}() {{\nreturn;\n}}\n"),
+        );
     }
     commit(p);
-    for i in 0..200 {
+    for i in 0..400 {
         fs::remove_file(p.join(format!("old_{i}.rs"))).unwrap();
-        write(p, &format!("new_{i}.rs"), format!("fn new_{i}() {{}}\n"));
+        write(
+            p,
+            &format!("new_{i}.rs"),
+            format!("fn new_{i}() {{\nreturn;\n}}\n"),
+        );
     }
     commit(p);
     let start = std::time::Instant::now();
@@ -644,7 +652,7 @@ fn large_unrelated_rename_set_is_bounded() {
     let elapsed = start.elapsed();
     assert_eq!(
         (r.files_added, r.files_deleted, r.files_renamed),
-        (200, 200, 0)
+        (400, 400, 0)
     );
     assert!(elapsed.as_secs_f64() < 0.5, "diff took {elapsed:?}");
 }
@@ -754,4 +762,99 @@ fn intent_to_add_remains_visible_in_worktree_diff() {
     );
     assert_eq!(r.files_total, 1);
     assert_eq!(r.totals.total_added, 1);
+}
+
+#[test]
+fn edited_renames_above_twenty_five_thousand_pairs() {
+    let d = repo();
+    let p = d.path();
+    let content = |i: usize, edited: bool| {
+        (0..20)
+            .map(|line| {
+                format!(
+                    "let file_{i}_line_{line} = {};\n",
+                    usize::from(edited && line == 0)
+                )
+            })
+            .collect::<String>()
+    };
+    for i in 0..100 {
+        write(
+            p,
+            &format!("deleted_{i}.rs"),
+            format!("fn deleted_{i}() {{}}\n"),
+        );
+        write(p, &format!("before_{i}.rs"), content(i, false));
+    }
+    commit(p);
+    for i in 0..100 {
+        fs::remove_file(p.join(format!("deleted_{i}.rs"))).unwrap();
+        fs::remove_file(p.join(format!("before_{i}.rs"))).unwrap();
+        write(
+            p,
+            &format!("added_{i}.rs"),
+            format!("fn added_{i}() {{}}\nfn extra_{i}() {{}}\n"),
+        );
+        write(p, &format!("after_{i}.rs"), content(i, true));
+    }
+    commit(p);
+    let start = std::time::Instant::now();
+    let r = diff(p, DiffSource::default());
+    let elapsed = start.elapsed();
+    assert_eq!(
+        (r.files_renamed, r.files_added, r.files_deleted),
+        (100, 100, 100)
+    );
+    assert_eq!(
+        (
+            r.totals.total_added,
+            r.totals.total_removed,
+            r.totals.total_net
+        ),
+        (300, 200, 100)
+    );
+    for row in r
+        .by_file
+        .iter()
+        .filter(|row| row.status == DiffStatus::Renamed)
+    {
+        let old = row.old_path.as_ref().unwrap().to_str().unwrap();
+        let new = row.new_path.as_ref().unwrap().to_str().unwrap();
+        assert_eq!(old.strip_prefix("before_"), new.strip_prefix("after_"));
+    }
+    assert!(elapsed.as_secs_f64() < 0.5, "diff took {elapsed:?}");
+}
+
+#[test]
+fn hotspots_preserve_churn_across_chained_renames() {
+    let d = repo();
+    let p = d.path();
+    for version in ["old", "new"] {
+        write(
+            p,
+            "a.rs",
+            (0..50)
+                .map(|i| format!("let {version}_{i} = {i};\n"))
+                .collect::<String>(),
+        );
+        commit(p);
+    }
+    git(p, &["mv", "a.rs", "b.rs"]);
+    commit(p);
+    git(p, &["mv", "b.rs", "c.rs"]);
+    commit(p);
+    let rows = compute_hotspots(
+        p,
+        &HotspotOptions {
+            since_days: None,
+            ..Default::default()
+        },
+        Registry::builtin(),
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, Path::new("c.rs"));
+    assert_eq!(rows[0].commits, 4);
+    assert_eq!(rows[0].churn, 150);
+    assert_eq!(rows[0].code, 50);
 }

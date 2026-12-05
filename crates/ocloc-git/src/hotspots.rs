@@ -1,6 +1,6 @@
 use crate::{
     Result,
-    diff::{self, DiffOptions},
+    diff::{self, DiffOptions, DiffStatus},
     err, repo,
 };
 use ocloc_core::{Registry, ScanOptions};
@@ -60,6 +60,7 @@ pub fn compute_hotspots(
         ..Default::default()
     };
     let mut touches = HashMap::<PathBuf, (u64, u64)>::new();
+    let mut head_alias = HashMap::<PathBuf, PathBuf>::new();
     for (oid, ts, _) in history {
         if cutoff.is_some_and(|c| ts < c) {
             continue;
@@ -81,7 +82,16 @@ pub fn compute_hotspots(
             .map(|(a, b, s)| diff::analyze(&shared.to_thread_local(), a, b, *s, &diff_opts, reg))
             .collect::<Result<Vec<_>>>()?;
         for row in rows.into_iter().flatten().filter(|r| !r.binary) {
-            let entry = touches.entry(row.path).or_default();
+            let canonical = head_alias
+                .get(&row.path)
+                .cloned()
+                .unwrap_or_else(|| row.path.clone());
+            if row.status == DiffStatus::Renamed
+                && let Some(old_path) = row.old_path
+            {
+                head_alias.insert(old_path, canonical.clone());
+            }
+            let entry = touches.entry(canonical).or_default();
             entry.0 += 1;
             entry.1 += row.delta.churn;
         }
