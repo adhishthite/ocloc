@@ -6,6 +6,27 @@ The format is based on Keep a Changelog and adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-06
+
+### Added
+- **3-crate pure-Rust workspace** (`ocloc-core`, `ocloc-git`, `ocloc`) with zero C/OpenSSL dependencies and zero `unsafe` outside the differentially-tested SIMD scanner kernel.
+- **196 built-in languages** compiled at build time into static PHF lookup tables (`languages.toml` + `build.rs`), plus custom user languages in `.ocloc.toml`.
+- **Byte-level SIMD-accelerated lexical scanner** (NEON `vqtbl1q_u8` + x86_64 AVX2/SSSE3 `pshufb` exact nibble-LUTs): handles strings, raw strings, escapes, nested block comments, heredocs, Python/Elixir docstrings (`--docstrings comment|code`), embedded languages (HTML/Vue/Svelte/Astro/Markdown via `--embedded nested|split|ignore`), UTF-8/UTF-16 BOMs, binary detection, and O(1)-memory streaming for large files (> 1 MiB).
+- **Automatic file classification**: `Source`, `Test`, `Docs`, `Config`, `Generated`, `Vendored`, and `Minified` (generated/vendored/minified excluded from headline totals with a visible footer; pass `--all` to include).
+- **LLM token counting & context budgeting**: single-pass fast `--tokens` estimator (`≈`), optional exact BPE (`--features tokens-exact` for `o200k`/`cl100k`), `--budget`, `ocloc context`, and `ocloc brief`.
+- **Next-gen Git intelligence (`gix` + `imara-diff`)**: parallel hunk-accurate `ocloc diff` (physical churn + net + reclassification + inverted-index rename detection + CI exit code `2` policy gates), `ocloc --rev`, `ocloc compare`, OID-memoized `ocloc history`, and rename-tracking `ocloc hotspots`.
+- **New exploration & audit subcommands**: `ocloc tree`, `ocloc explain`, `ocloc languages`, `ocloc config --print`, `ocloc completions`.
+- **7 deterministic output formats**: `--format table|json|ndjson|csv|md|html|github` (keeping `--json` and `--csv` aliases), including an offline interactive HTML treemap and history chart.
+
+### Fixed
+- Fixed block-comment state poisoning from string literals (`"**/*.{}"`) and line comments (`// /*`).
+- Fixed `--threads` (now wired directly into `ignore::WalkParallel`), `--ignore-file` (proper `.gitignore` semantics), `.git/` pruning, symlink double-counting, `empty_files` accounting, `#!/bin/sh` & `env -S` shebangs, and deterministic `--dedup`.
+- Fixed Git diff added-file zeroing, `.git/objects` mutation on `--staged`, subdirectory `--working-tree`, annotated tags, binary files in diffs, UTF-16 diff alignment, and comma-separated `--max-code-added-lang`.
+
+### Changed
+- Dropped broken v1 flags (`--ultra`, `--mmap-large`, `--no-mmap`) in favor of automatic hybrid buffered/streaming I/O.
+- Bumped MSRV to Rust 1.95.
+
 ## [0.5.0] - 2025-09-15
 
 ### Changed

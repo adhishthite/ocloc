@@ -54,3 +54,18 @@ codegen-units = 1
 panic = "abort"
 strip = "symbols"
 opt-level = 3
+
+[profile.release.package.clap_builder]
+opt-level = "s"
+
+[profile.release.package.clap_complete]
+opt-level = "s"
+
+[profile.release.package.gix-config]
+opt-level = "s"
+
+[profile.release.package.gix-status]
+opt-level = "s"
+
+[profile.release.package.gix-revision]
+opt-level = "s"

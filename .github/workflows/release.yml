@@ -8,7 +8,7 @@ on:
 
 jobs:
   build:
-    name: Build
+    name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -19,6 +19,8 @@ jobs:
             target: aarch64-apple-darwin
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
           - os: windows-latest
             target: x86_64-pc-windows-msvc
     steps:
@@ -29,6 +31,8 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Cache cargo
         uses: swatinem/rust-cache@v2
+      - name: Run tests
+        run: cargo test --workspace --locked
       - name: Build release
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package (Unix)
@@ -37,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           TARGET=${{ matrix.target }}
-          VERSION=$(sed -n 's/^version = \"\(.*\)\"/\1/p' Cargo.toml | head -n1)
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
           ARCHIVE="ocloc-${VERSION}-${TARGET}.tar.gz"
           tar -C "target/${TARGET}/release" -czf "$ARCHIVE" ocloc
           echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
@@ -77,10 +81,7 @@ jobs:
           cd dist
           ( command -v sha256sum >/dev/null && sha256sum ocloc-* > SHA256SUMS.txt ) || \
           ( command -v shasum >/dev/null && shasum -a 256 ocloc-* > SHA256SUMS.txt )
-          echo "--- SHA256SUMS ---"
           cat SHA256SUMS.txt
-      - name: List artifacts
-        run: ls -l dist
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -129,7 +130,7 @@ jobs:
           mkdir -p "$FORMULA_DIR"
           {
             echo 'class Ocloc < Formula'
-            echo '  desc "Fast, reliable lines-of-code counter"'
+            echo '  desc "Fast, accurate lines-of-code, Git churn, and LLM context-budget CLI"'
             echo "  homepage \"https://github.com/${REPO_SLUG}\""
             echo "  version \"${VERSION}\""
             echo '  license "MIT"'

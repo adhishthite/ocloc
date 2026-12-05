@@ -2,24 +2,51 @@ name: CI
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   pull_request:
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  check:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - name: Cache cargo
         uses: swatinem/rust-cache@v2
       - name: Format check
-        run: cargo fmt -- --check
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo fmt --all -- --check
       - name: Clippy
-        run: cargo clippy -- -D warnings
-      - name: Tests
-        run: cargo test --all --locked
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Workspace tests (default)
+        run: cargo test --workspace --locked
+      - name: Tests (scan-only, no-default-features)
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test --no-default-features -p ocloc --locked
+      - name: Tests (exact BPE tokens)
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test --features tokens-exact -p ocloc --locked
       - name: Build release
+        if: matrix.os == 'ubuntu-latest'
         run: cargo build --release --locked
 
+  msrv:
+    name: MSRV (Rust 1.95)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust 1.95
+        uses: dtolnay/rust-toolchain@1.95
+      - name: Cache cargo
+        uses: swatinem/rust-cache@v2
+      - name: Check workspace
+        run: cargo check --workspace --locked
