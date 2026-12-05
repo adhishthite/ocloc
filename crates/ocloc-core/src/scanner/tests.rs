@@ -309,6 +309,73 @@ fn embedded_vue_ts() {
     assert_eq!(r.children.to_vec(), vec![(TYPESCRIPT, c(1, 1, 0, 0))]);
 }
 
+const VUE_MULTILINE_TAGS: &str = "<template>\n  <div/>\n</template>\n<script\n  setup\n  lang=\"ts\"\n>\n// ts comment\nconst a: number = 1;\n</script>\n<style\n  scoped\n  lang=\"scss\"\n>\n// scss comment\na { color: red; }\n</style>\n";
+
+#[test]
+fn multiline_script_and_style_open_tags_keep_every_line() {
+    let src = VUE_MULTILINE_TAGS;
+    let physical = src.matches('\n').count();
+    let (r, lines) = crate::scan_lines(reg(), VUE, src.as_bytes(), &opts());
+    assert_eq!(r.counts.lines(), physical as u64);
+    assert_eq!(
+        r.counts.code + r.counts.comment + r.counts.doc + r.counts.blank,
+        physical as u64
+    );
+    assert_eq!(lines.len(), physical);
+    assert_eq!(gutter(VUE, src), "CCCCCCC/CCCCCC/CC");
+    assert_eq!(
+        r.children.to_vec(),
+        vec![(TYPESCRIPT, c(1, 1, 0, 0)), (SCSS, c(1, 1, 0, 0))]
+    );
+}
+
+#[test]
+fn complexity_does_not_change_raw_string_counts() {
+    let cx = ScanOptions {
+        compute_complexity: true,
+        ..opts()
+    };
+    for (lang, src, want) in [
+        (
+            RUST,
+            "let a = br##\"x\n// not \"# a comment\n\"##;\n// real\n",
+            c(3, 1, 0, 0),
+        ),
+        (
+            RUST,
+            "let b = r#\"x\n/* not a */ comment\"#;\nlet d = cr\"y\";\n// real\n",
+            c(3, 1, 0, 0),
+        ),
+        (
+            CPP,
+            "auto s = LR\"(x\n/* not a comment */)\";\nauto t = u8R\"d(\n// x\n)d\";\n// real\n",
+            c(5, 1, 0, 0),
+        ),
+    ] {
+        let plain = crate::scan_bytes(reg(), lang, src.as_bytes(), &opts());
+        let with_cx = crate::scan_bytes(reg(), lang, src.as_bytes(), &cx);
+        assert_eq!(plain.counts, want, "plain {src:?}");
+        assert_eq!(with_cx.counts, want, "complexity {src:?}");
+    }
+}
+
+#[test]
+fn shifts_and_here_strings_are_not_heredocs() {
+    assert_eq!(gutter(BASH, "y=$((1<<WIDTH))\n# c1\n# c2\n"), "C//");
+    assert_eq!(gutter(BASH, "read -r a <<<'hello'\n# c1\n"), "C/");
+    assert_eq!(
+        gutter(PHP, "<?php\n$w = 1<<FLAG;\n// c1\n/* c2 */\n"),
+        "CC//"
+    );
+    // Real heredocs still open: PHP only with `<<<`, shells with `<<`.
+    assert_eq!(
+        gutter(PHP, "<?php\n$s = <<<EOT\n# x\nEOT;\n// c\n"),
+        "CCCC/"
+    );
+    assert_eq!(gutter(PHP, "<?php\n$s = <<EOT;\n# c\n"), "CC/");
+    assert_eq!(gutter(BASH, "cat <<EOF\n# x\nEOF\n# y\n"), "CCC/");
+}
+
 const MARKDOWN_DOC: &str = "---\ntitle: x\n# yaml comment\n---\n# Heading\n\n```rust\n// rust comment\nfn main() {}\n```\n\n```\nplain block\n```\n<!-- md comment -->\n";
 
 #[test]
@@ -403,6 +470,11 @@ fn fixtures() -> Vec<(LangId, Vec<u8>)> {
         (JSON, b"{\n  \"a\": [1, 2],\n\n  \"b\": \"x\"\n}\n".to_vec()),
         (INI, b"; c\n[s]\nk = v\n\n# d\n".to_vec()),
         (LUA, b"--[[ a\n b ]] x = 1\n-- c\ns = \"--\"\n".to_vec()),
+        (VUE, VUE_MULTILINE_TAGS.as_bytes().to_vec()),
+        (
+            RUST,
+            b"let a = br##\"x\n// \"# y\n\"##; if b {}\n// c\n".to_vec(),
+        ),
     ];
     for (_, data) in &mut out {
         let unit = data.clone();

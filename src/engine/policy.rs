@@ -31,7 +31,12 @@ impl Policy {
 pub fn parse_lang_limits(reg: &Registry, specs: &[String]) -> Result<Vec<(String, u64)>> {
     let mut out: Vec<(String, u64)> = Vec::new();
     for spec in specs {
-        for item in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        for item in spec.split(',').map(str::trim) {
+            if item.is_empty() {
+                bail!(
+                    "invalid --max-code-added-lang {spec:?}: empty entry; expected LANG:N (e.g. Rust:500)"
+                );
+            }
             let (name, n) = item.rsplit_once(':').ok_or_else(|| {
                 anyhow!("invalid --max-code-added-lang {item:?}: expected LANG:N (e.g. Rust:500)")
             })?;
@@ -216,7 +221,18 @@ mod tests {
     #[test]
     fn rejects_malformed_limits() {
         let reg = Registry::builtin();
-        for bad in ["Rust", "Rust:abc", "Rust:-1", "Klingon:5", "Rust:5,Python"] {
+        for bad in [
+            "Rust",
+            "Rust:abc",
+            "Rust:-1",
+            "Klingon:5",
+            "Rust:5,Python",
+            "",
+            " ",
+            ",,",
+            "Rust:1,",
+            ",Rust:1",
+        ] {
             assert!(
                 parse_lang_limits(reg, &[bad.to_string()]).is_err(),
                 "{bad} should be rejected"

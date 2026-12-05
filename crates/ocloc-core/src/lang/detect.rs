@@ -401,7 +401,16 @@ static RULES: &[Rule] = &[
         ext: "ts",
         lang: langs::XML,
         at: At::LineStart,
-        any: &[b"<?xml", b"<!DOCTYPE TS", b"<TS"],
+        // `<TS>` / `<TS version=..>`, not a generic list like `<TState, TResult>(`.
+        any: &[
+            b"<?xml",
+            b"<!DOCTYPE TS",
+            b"<TS>",
+            b"<TS ",
+            b"<TS\t",
+            b"<TS\n",
+            b"<TS\r",
+        ],
     },
 ];
 
@@ -566,6 +575,15 @@ mod tests {
             det("a.ts", "export const x: number = 1;\n").0,
             Some(TYPESCRIPT)
         );
+        assert_eq!(
+            det(
+                "a.ts",
+                "export const run =\n<TState, TResult>(s: TState): TResult => f(s);\n"
+            )
+            .0,
+            Some(TYPESCRIPT)
+        );
+        assert_eq!(det("a.ts", "<TS>\n</TS>\n").0, Some(XML));
     }
 
     #[test]

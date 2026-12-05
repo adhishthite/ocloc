@@ -1,10 +1,13 @@
 use serde::Serialize;
 use serde_json::Value;
 pub(super) fn pretty<T: Serialize + ?Sized>(v: &T) -> String {
-    serde_json::to_string_pretty(v).expect("report serialization") + "\n"
+    serde_json::to_string_pretty(v).unwrap_or_else(|e| format!("{{\"error\":{:?}}}", e.to_string()))
+        + "\n"
 }
 pub(super) fn ndjson<T: Serialize + ?Sized>(v: &T, summary_only: bool) -> String {
-    let value = serde_json::to_value(v).expect("report serialization");
+    let Ok(value) = serde_json::to_value(v) else {
+        return String::new();
+    };
     let rows = if let Value::Array(rows) = &value {
         rows.clone()
     } else {
@@ -24,6 +27,6 @@ pub(super) fn ndjson<T: Serialize + ?Sized>(v: &T, summary_only: bool) -> String
             .unwrap_or_else(|| vec![value])
     };
     rows.iter()
-        .map(|r| serde_json::to_string(r).expect("row serialization") + "\n")
+        .filter_map(|r| serde_json::to_string(r).ok().map(|s| s + "\n"))
         .collect()
 }

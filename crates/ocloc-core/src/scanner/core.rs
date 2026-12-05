@@ -319,7 +319,15 @@ impl<'r> Core<'r> {
                     }
                     match self.code_special(buf, p) {
                         Step::To(np) => p = np,
-                        Step::Enter(e) => return (e.at, Some(e)),
+                        Step::Enter(e) => {
+                            // A multi-line opening tag (`<script\n  setup\n>`): every line
+                            // but the last is a parent code line; the last one is emitted by
+                            // the child's first-line handling.
+                            for _ in memchr::memchr_iter(b'\n', &buf[p..e.at]) {
+                                sink.line(LineClass::Code);
+                            }
+                            return (e.at, Some(e));
+                        }
                     }
                 }
                 Mode::LineComment => match memchr(b'\n', &buf[p..]) {
@@ -857,7 +865,12 @@ impl<'r> Core<'r> {
                 }
             }
             b'<' if syn.has(Q_HEREDOC) => {
-                if let Some((h, n)) = heredoc_open(w) {
+                // `1<<WIDTH`, `f()<<X`, `a[i]<<X` are shifts/appends, not heredocs; a `<`
+                // before means we are inside a longer `<<<` run.
+                let after_operand = p > 0
+                    && (buf[p - 1].is_ascii_alphanumeric()
+                        || matches!(buf[p - 1], b'_' | b')' | b']' | b'<'));
+                if !after_operand && let Some((h, n)) = heredoc_open(w, syn.has(Q_PHP_ATTR)) {
                     self.flags |= CODE;
                     self.pending_heredoc.get_or_insert(h);
                     return Step::To(p + n);
@@ -874,7 +887,17 @@ impl<'r> Core<'r> {
 
         if self.cx {
             if is_ident(b) {
-                let n = w.iter().take_while(|&&c| is_ident(c)).count();
+                let mut n = w.iter().take_while(|&&c| is_ident(c)).count();
+                // Stop before a raw-string `r`/`R` (`br#"`, `LR"(`) so its opener is checked
+                // exactly as without complexity.
+                let raw_next = match w[n - 1] {
+                    b'r' => syn.has(Q_RUST_RAW) && matches!(w.get(n), Some(b'"' | b'#')),
+                    b'R' => syn.has(Q_CPP_RAW) && w.get(n) == Some(&b'"'),
+                    _ => false,
+                };
+                if raw_next && n > 1 {
+                    n -= 1;
+                }
                 if is_branch_keyword(&w[..n]) {
                     self.complexity += 1;
                 }
@@ -1037,13 +1060,12 @@ fn cpp_raw_open(buf: &[u8], p: usize, w: &[u8], mode: &mut Mode) -> Option<usize
 }
 
 /// `<<EOF`, `<<-EOF`, `<<~EOF`, `<<'EOF'`, `<<"EOF"`, PHP `<<<EOT`. Returns the heredoc
-/// and the opener length.
-fn heredoc_open(w: &[u8]) -> Option<(Heredoc, usize)> {
-    let mut i = 2;
-    let php = w.get(2) == Some(&b'<');
-    if php {
-        i = 3;
+/// and the opener length. PHP (`php`) only has `<<<`; elsewhere `<<<` is a here-string.
+fn heredoc_open(w: &[u8], php: bool) -> Option<(Heredoc, usize)> {
+    if w.get(1) != Some(&b'<') || php != (w.get(2) == Some(&b'<')) {
+        return None;
     }
+    let mut i = if php { 3 } else { 2 };
     let indent = php || matches!(w.get(i), Some(b'-' | b'~'));
     if !php && indent {
         i += 1;

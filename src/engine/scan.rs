@@ -66,9 +66,11 @@ pub struct ScanConfig {
 impl ScanConfig {
     fn resolved_threads(&self) -> usize {
         if self.threads > 0 {
-            return self.threads;
+            return self.threads.clamp(1, 256);
         }
-        std::thread::available_parallelism().map_or(4, |n| n.get())
+        std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .clamp(1, 256)
     }
 
     fn scan_options(&self) -> ScanOptions {
@@ -89,7 +91,6 @@ struct Ctx<'a> {
     /// Indexed by `LangId`; `None` = all languages allowed.
     lang_ok: Option<Vec<bool>>,
     exact: Option<TokenMode>,
-    seen: Option<Mutex<HashSet<(u64, u64)>>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -119,7 +120,6 @@ impl<'a> Ctx<'a> {
                 .collect(),
             lang_ok,
             exact: cfg.tokens.filter(|t| t.is_exact()),
-            seen: cfg.dedup.then(|| Mutex::new(HashSet::new())),
         }
     }
 
@@ -144,13 +144,6 @@ impl<'a> Ctx<'a> {
             *d = s.to_ascii_lowercase();
         }
         std::str::from_utf8(dst).is_ok_and(|e| self.ext.contains(e))
-    }
-
-    /// Returns `true` the first time a `(len, hash)` pair is seen.
-    fn first_sighting(&self, len: u64, hash: u64) -> bool {
-        self.seen
-            .as_ref()
-            .is_none_or(|s| s.lock().expect("dedup set").insert((len, hash)))
     }
 }
 
@@ -186,6 +179,15 @@ fn merge_child(children: &mut Vec<(LangId, Counts)>, lang: LangId, c: &Counts) {
     }
 }
 
+/// Candidate retained for deterministic post-walk deduplication when `--dedup` is enabled.
+struct DedupCandidate {
+    key: Option<(u64, u64)>,
+    lang: LangId,
+    class: FileClass,
+    report: FileReport,
+    path: PathBuf,
+}
+
 /// One worker's results, merged once at the end.
 #[derive(Default)]
 struct Partial {
@@ -194,6 +196,7 @@ struct Partial {
     hidden: HiddenSummary,
     stats: ScanStats,
     files: Vec<FileEntry>,
+    dedup: Vec<DedupCandidate>,
 }
 
 impl Partial {
@@ -224,6 +227,7 @@ impl Partial {
         s.files_duplicate += os.files_duplicate;
         s.files_errored += os.files_errored;
         self.files.extend(o.files);
+        self.dedup.extend(o.dedup);
     }
 
     fn error(&mut self, verbose: bool, what: &dyn std::fmt::Display) {
@@ -317,7 +321,7 @@ impl<'a> Worker<'a> {
         };
         let class = ctx.reg.classify_file(rel, sample, Some(lang), None);
 
-        let report = if n < CHUNK {
+        let (report, dedup_key) = if n < CHUNK {
             self.scan_whole(lang, n)
         } else if file.metadata()?.len() > WHOLE_MAX {
             self.scan_stream(&mut file, lang, n)?
@@ -332,40 +336,45 @@ impl<'a> Worker<'a> {
             }
             r
         };
-        if let Some(r) = report {
-            self.part.add(ctx, lang, class, &r, path);
+        if ctx.cfg.dedup {
+            self.part.dedup.push(DedupCandidate {
+                key: dedup_key,
+                lang,
+                class,
+                report,
+                path: path.to_path_buf(),
+            });
+        } else {
+            self.part.add(ctx, lang, class, &report, path);
         }
         Ok(())
     }
 
-    /// Scans `buf[..len]`; `None` if it duplicates an earlier file under `--dedup`.
-    fn scan_whole(&mut self, lang: LangId, len: usize) -> Option<FileReport> {
+    /// Scans `buf[..len]` and returns an optional `(len, hash)` key when `--dedup` is active.
+    fn scan_whole(&mut self, lang: LangId, len: usize) -> (FileReport, Option<(u64, u64)>) {
         let ctx = self.ctx;
         let data = &self.buf[..len];
-        if ctx.seen.is_some() && len > 0 && !ctx.first_sighting(len as u64, xxh3_64(data)) {
-            self.part.hidden.duplicate_files += 1;
-            self.part.stats.files_duplicate += 1;
-            return None;
-        }
+        let dedup_key = (ctx.cfg.dedup && len > 0).then(|| (len as u64, xxh3_64(data)));
         let mut r = scan_bytes(ctx.reg, lang, data, &ctx.opts);
         if let Some(mode) = ctx.exact {
             r.tokens = mode.count(data);
         }
-        Some(r)
+        (r, dedup_key)
     }
 
     /// Streams a large file through a fixed 64 KiB buffer (O(1) memory in file size).
-    /// Exact token counts are summed per chunk.
+    /// Exact token counts split on newline boundaries so line-oriented files stay exact.
     fn scan_stream(
         &mut self,
         file: &mut File,
         lang: LangId,
         first: usize,
-    ) -> io::Result<Option<FileReport>> {
+    ) -> io::Result<(FileReport, Option<(u64, u64)>)> {
         let ctx = self.ctx;
         let mut sc = StreamingScanner::new(ctx.reg, lang, ctx.opts);
-        let mut hasher = ctx.seen.as_ref().map(|_| Xxh3::new());
-        let mut tokens = 0;
+        let mut hasher = ctx.cfg.dedup.then(Xxh3::new);
+        let mut tokens = 0u64;
+        let mut exact_carry: Vec<u8> = Vec::new();
         let mut n = first;
         while n > 0 {
             let chunk = &self.buf[..n];
@@ -374,34 +383,52 @@ impl<'a> Worker<'a> {
                 h.update(chunk);
             }
             if let Some(mode) = ctx.exact {
-                tokens += mode.count(chunk);
+                if let Some(nl) = memchr::memrchr(b'\n', chunk) {
+                    let head = &chunk[..=nl];
+                    if exact_carry.is_empty() {
+                        tokens += mode.count(head);
+                    } else {
+                        exact_carry.extend_from_slice(head);
+                        tokens += mode.count(&exact_carry);
+                        exact_carry.clear();
+                    }
+                    exact_carry.extend_from_slice(&chunk[nl + 1..]);
+                } else {
+                    exact_carry.extend_from_slice(chunk);
+                    if exact_carry.len() >= CHUNK * 2 {
+                        tokens += mode.count(&exact_carry);
+                        exact_carry.clear();
+                    }
+                }
             }
             n = read_full(file, &mut self.buf[..CHUNK])?;
         }
-        let mut r = sc.finish();
-        if let Some(h) = hasher
-            && !ctx.first_sighting(r.bytes, h.digest())
+        if let Some(mode) = ctx.exact
+            && !exact_carry.is_empty()
         {
-            self.part.hidden.duplicate_files += 1;
-            self.part.stats.files_duplicate += 1;
-            return Ok(None);
+            tokens += mode.count(&exact_carry);
         }
+        let mut r = sc.finish();
+        let dedup_key = hasher.and_then(|h| (r.bytes > 0).then(|| (r.bytes, h.digest())));
         if ctx.exact.is_some() {
             r.tokens = tokens;
         }
-        Ok(Some(r))
+        Ok((r, dedup_key))
+    }
+}
+
+fn effective_class(class: FileClass, r: &FileReport) -> FileClass {
+    // Content-based minification wins over path-based classes below it in precedence.
+    if r.is_minified && !matches!(class, FileClass::Vendored | FileClass::Generated) {
+        FileClass::Minified
+    } else {
+        class
     }
 }
 
 impl Partial {
     fn add(&mut self, ctx: &Ctx, lang: LangId, class: FileClass, r: &FileReport, path: &Path) {
-        // Content-based minification wins over path-based classes below it in precedence.
-        let class = if r.is_minified && !matches!(class, FileClass::Vendored | FileClass::Generated)
-        {
-            FileClass::Minified
-        } else {
-            class
-        };
+        let class = effective_class(class, r);
         self.stats.files_analyzed += 1;
         let idx = |l: LangId| l.0 as usize * FileClass::COUNT + class.index();
         if let Some(a) = self.acc.get_mut(idx(lang)) {
@@ -616,6 +643,27 @@ pub fn scan(cfg: &ScanConfig, reg: &Registry) -> Result<ScanReport> {
         }
     }
 
+    if cfg.dedup {
+        let mut candidates = std::mem::take(&mut total.dedup);
+        candidates.sort_by(|a, b| {
+            let ca = effective_class(a.class, &a.report).index();
+            let cb = effective_class(b.class, &b.report).index();
+            ca.cmp(&cb)
+                .then_with(|| display_path(&a.path).cmp(&display_path(&b.path)))
+        });
+        let mut seen = HashSet::with_capacity(candidates.len());
+        for c in candidates {
+            if let Some(key) = c.key
+                && !seen.insert(key)
+            {
+                total.hidden.duplicate_files += 1;
+                total.stats.files_duplicate += 1;
+                continue;
+            }
+            total.add(&ctx, c.lang, c.class, &c.report, &c.path);
+        }
+    }
+
     let mut report = build_report(&ctx, total, &inputs);
     report.stats.elapsed_seconds = Some(start.elapsed().as_secs_f64());
     Ok(report)
@@ -654,7 +702,16 @@ fn stdin(w: &mut Worker) -> Result<()> {
     let class = ctx.reg.classify_file(path, &data, Some(lang), None);
     w.buf = data;
     let len = w.buf.len();
-    if let Some(r) = w.scan_whole(lang, len) {
+    let (r, dedup_key) = w.scan_whole(lang, len);
+    if ctx.cfg.dedup {
+        w.part.dedup.push(DedupCandidate {
+            key: dedup_key,
+            lang,
+            class,
+            report: r,
+            path: path.to_path_buf(),
+        });
+    } else {
         w.part.add(ctx, lang, class, &r, path);
     }
     w.buf = vec![0; CHUNK];

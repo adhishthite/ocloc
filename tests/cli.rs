@@ -328,9 +328,11 @@ mod git_cmds {
                 stderr(&o)
             );
         }
-        // A trailing comma is tolerated; the limit itself is still enforced.
-        let o = fail(&["--max-code-added-lang", "Rust:5,", "--fail-on-threshold"]);
-        assert_eq!(code(&o), 2);
+        // Empty or trailing-comma specs are rejected (exit 1), never silently disabling a gate.
+        for bad in ["", ",,", "Rust:5,"] {
+            let o = fail(&["--max-code-added-lang", bad, "--fail-on-threshold"]);
+            assert_eq!(code(&o), 1, "{bad}: {}", stderr(&o));
+        }
 
         // No tests were added for 6+2 source lines.
         assert_eq!(
@@ -398,5 +400,61 @@ mod git_cmds {
                 .unwrap()
                 .starts_with("changed")
         );
+    }
+
+    #[test]
+    fn rev_honors_size_lang_exclude_and_embedded_split() {
+        let d = repo();
+        let r = d.path();
+        write(
+            r,
+            "web/page.html",
+            "<div>hi</div>\n<script>\nconst x = 1;\n</script>\n",
+        );
+        git(r, &["add", "."]);
+        git(r, &["commit", "-m", "add html"]);
+
+        // --max-size 1 excludes every file larger than 1 byte
+        let v = json(&ocloc(r, &["--rev", "HEAD", "--max-size", "1", "--json"]));
+        assert_eq!(v["totals"]["files"], 0);
+
+        // --lang Rust --exclude-lang Rust yields empty result, NOT all languages
+        let v = json(&ocloc(
+            r,
+            &[
+                "--rev",
+                "HEAD",
+                "--lang",
+                "Rust",
+                "--exclude-lang",
+                "Rust",
+                "--json",
+            ],
+        ));
+        assert_eq!(v["totals"]["files"], 0);
+
+        // --exclude '*.rs' drops Rust files
+        let v = json(&ocloc(r, &["--rev", "HEAD", "--exclude", "*.rs", "--json"]));
+        assert!(
+            v["languages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|l| l["language"] != "Rust")
+        );
+
+        // --embedded split splits JS out of HTML at --rev
+        let v = json(&ocloc(
+            r,
+            &["--rev", "HEAD", "--embedded", "split", "--json"],
+        ));
+        let langs: Vec<_> = v["languages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["language"].as_str().unwrap())
+            .collect();
+        assert!(langs.contains(&"HTML"), "{langs:?}");
+        assert!(langs.contains(&"JavaScript"), "{langs:?}");
     }
 }

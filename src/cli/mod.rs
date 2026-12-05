@@ -526,17 +526,24 @@ mod git_cmds {
                 .first()
                 .cloned()
                 .unwrap_or_else(|| PathBuf::from("."));
-            let mut langs = cfg.langs.clone();
-            if !cfg.exclude_langs.is_empty() {
-                if langs.is_empty() {
-                    langs = reg.all_languages().into_iter().map(|(id, _)| id).collect();
-                }
-                langs.retain(|l| !cfg.exclude_langs.contains(l));
+            let mut pathspecs = Vec::new();
+            if cfg.include.is_empty() && !cfg.exclude.is_empty() {
+                pathspecs.push(".".to_string());
+            }
+            for g in &cfg.include {
+                pathspecs.push(g.clone());
+            }
+            for g in &cfg.exclude {
+                let g = g.strip_prefix('!').unwrap_or(g);
+                pathspecs.push(format!(":(exclude){g}"));
             }
             let filter = SnapshotFilter {
+                min_size: cfg.min_size,
+                max_size: cfg.max_size,
+                exclude_languages: self.lang_names(&cfg.exclude_langs),
                 extensions: ext_set(&cfg.ext),
-                languages: self.lang_names(&langs),
-                pathspecs: Vec::new(),
+                languages: self.lang_names(&cfg.langs),
+                pathspecs,
                 include_all_classes: cfg.include_all_classes,
             };
             let opts = ScanOptions {

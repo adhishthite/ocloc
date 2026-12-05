@@ -202,6 +202,43 @@ fn dedup_counts_identical_content_once() {
 }
 
 #[test]
+fn dedup_is_deterministic_and_prefers_source_over_vendored() {
+    let d = tempfile::tempdir().unwrap();
+    let mut code = 0;
+    for i in 0..20 {
+        let body = format!("fn f{i}() {{}}\n{}", RUST.repeat(i + 1));
+        write(d.path(), &format!("src/m{i}.rs"), &body);
+        write(d.path(), &format!("vendor/m{i}.rs"), &body);
+        code += 1 + 3 * (i as u64 + 1);
+    }
+    let mut c = cfg(d.path());
+    c.dedup = true;
+    c.threads = 8;
+    let first = run(&c);
+    assert_eq!(code_of(&first, "Rust"), code);
+    assert_eq!(first.totals.files, 20);
+    assert_eq!(first.hidden.duplicate_files, 20);
+    assert_eq!(first.hidden.vendored_files, 0);
+    for _ in 0..10 {
+        let again = run(&c);
+        assert_eq!(again.totals.counts, first.totals.counts);
+        assert_eq!(again.totals.files, first.totals.files);
+        assert_eq!(again.hidden.duplicate_files, first.hidden.duplicate_files);
+        assert_eq!(again.hidden.vendored_files, 0);
+        assert_eq!(files(&again), files(&first));
+    }
+}
+
+#[test]
+fn huge_thread_count_is_clamped() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "a.rs", RUST);
+    let mut c = cfg(d.path());
+    c.threads = 99_999;
+    assert_eq!(code_of(&run(&c), "Rust"), 3);
+}
+
+#[test]
 fn generated_files_are_hidden_unless_all() {
     let d = tempfile::tempdir().unwrap();
     let r = d.path();
@@ -280,6 +317,23 @@ fn large_files_stream_with_identical_counts() {
     assert_eq!(rust.counts.blank, 480_000);
     assert_eq!(rust.bytes, body.len() as u64);
     assert_eq!(rust.tokens, ocloc::core::estimate_tokens(body.as_bytes()));
+}
+
+#[cfg(feature = "tokens-exact")]
+#[test]
+fn large_files_stream_with_exact_whole_file_tokens() {
+    let d = tempfile::tempdir().unwrap();
+    // ~9.2 MB of 51-byte lines: 64 KiB read boundaries fall inside identifiers.
+    let body = "let identifier_alpha_beta = gamma_delta(epsilon);\n".repeat(180_000);
+    write(d.path(), "big.rs", &body);
+    let mut c = cfg(d.path());
+    c.tokens = Some(TokenMode::O200k);
+    let rep = run(&c);
+    assert_eq!(rep.languages[0].bytes, body.len() as u64);
+    assert_eq!(
+        rep.languages[0].tokens,
+        TokenMode::O200k.count(body.as_bytes())
+    );
 }
 
 #[test]
