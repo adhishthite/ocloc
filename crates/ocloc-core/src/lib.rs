@@ -1,6 +1,15 @@
+//! Byte-level lines-of-code engine: language registry and detection, file classification,
+//! and a zero-allocation structural scanner (code / comment / doc / blank per line).
 #![deny(unsafe_code)]
 
+mod lang;
+mod scanner;
+
 use std::path::Path;
+
+pub use lang::{Category, LangDef, Registry, langs};
+pub use scanner::tokens::estimate_tokens;
+pub use scanner::{StreamingScanner, is_binary};
 
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
@@ -10,6 +19,11 @@ use thiserror::Error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[repr(transparent)]
 pub struct LangId(pub u16);
+
+impl LangId {
+    /// Sentinel for "no language"; scans as plain text.
+    pub const UNKNOWN: LangId = LangId(u16::MAX);
+}
 
 /// High-level file role/classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -173,163 +187,28 @@ pub enum CoreError {
     InvalidLanguageConfig(String),
 }
 
-/// Language registry (static built-in + optional user TOML overlay).
-pub struct Registry {
-    _private: (),
-}
-
-static BUILTIN_REGISTRY: Registry = Registry { _private: () };
-
-impl Registry {
-    pub fn builtin() -> &'static Self {
-        &BUILTIN_REGISTRY
-    }
-
-    pub fn with_user_toml(_toml_str: &str) -> Result<Self, CoreError> {
-        Ok(Self { _private: () })
-    }
-
-    pub fn len(&self) -> usize {
-        1
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    pub fn name(&self, _id: LangId) -> &str {
-        "Unknown"
-    }
-
-    pub fn by_name(&self, _name: &str) -> Option<LangId> {
-        None
-    }
-
-    pub fn all_languages(&self) -> Vec<(LangId, String)> {
-        Vec::new()
-    }
-
-    pub fn detect_path(&self, _path: &Path) -> PathDetection {
-        PathDetection::Unknown
-    }
-
-    pub fn detect(&self, path: &Path, sample: &[u8]) -> Option<LangId> {
-        self.detect_with_reason(path, sample).lang
-    }
-
-    pub fn detect_with_reason(&self, _path: &Path, _sample: &[u8]) -> DetectionResult {
-        DetectionResult {
-            lang: None,
-            reason: "unimplemented stub".to_string(),
-        }
-    }
-}
-
-pub fn is_binary(sample: &[u8]) -> bool {
-    let check_len = sample.len().min(8000);
-    memchr::memchr(0, &sample[..check_len]).is_some()
-}
-
+/// Classifies a file with the built-in registry. See [`Registry::classify_file`].
 pub fn classify_file(
-    _path: &Path,
-    _sample: &[u8],
-    _lang: Option<LangId>,
+    path: &Path,
+    sample: &[u8],
+    lang: Option<LangId>,
     gitattr_hint: Option<FileClass>,
 ) -> FileClass {
-    gitattr_hint.unwrap_or(FileClass::Source)
+    Registry::builtin().classify_file(path, sample, lang, gitattr_hint)
 }
 
-pub fn estimate_tokens(data: &[u8]) -> u64 {
-    (data.len() as u64).div_ceil(4)
+/// Scans a whole file's bytes. Handles UTF-8/UTF-16 BOMs and binary content.
+pub fn scan_bytes(reg: &Registry, lang: LangId, data: &[u8], opts: &ScanOptions) -> FileReport {
+    scanner::scan(reg, lang, data, opts, false).0
 }
 
-pub fn scan_bytes(
-    _reg: &Registry,
-    lang: LangId,
-    data: &[u8],
-    opts: &ScanOptions,
-) -> FileReport {
-    let (report, _) = scan_lines(_reg, lang, data, opts);
-    report
-}
-
+/// Like [`scan_bytes`], also returning the class of every physical line (in order,
+/// embedded-region lines included).
 pub fn scan_lines(
-    _reg: &Registry,
+    reg: &Registry,
     lang: LangId,
     data: &[u8],
     opts: &ScanOptions,
 ) -> (FileReport, Vec<LineClass>) {
-    let binary = is_binary(data);
-    let mut counts = Counts::default();
-    let mut line_classes = Vec::new();
-    if !binary && !data.is_empty() {
-        for line in data.split(|&b| b == b'\n') {
-            if line.is_empty() && data.ends_with(b"\n") {
-                continue;
-            }
-            let cls = if line.iter().all(|b| b.is_ascii_whitespace()) {
-                LineClass::Blank
-            } else {
-                LineClass::Code
-            };
-            counts.add_line(cls);
-            line_classes.push(cls);
-        }
-    }
-    let report = FileReport {
-        lang,
-        class: FileClass::Source,
-        counts,
-        bytes: data.len() as u64,
-        children: SmallVec::new(),
-        tokens: if opts.compute_tokens && !binary {
-            estimate_tokens(data)
-        } else {
-            0
-        },
-        complexity: 0,
-        is_binary: binary,
-        is_minified: false,
-    };
-    (report, line_classes)
-}
-
-/// Resumable streaming scanner for very large files (> 8 MiB) in O(1) RAM.
-pub struct StreamingScanner<'a> {
-    reg: &'a Registry,
-    lang: LangId,
-    opts: ScanOptions,
-    bytes: u64,
-    counts: Counts,
-}
-
-impl<'a> StreamingScanner<'a> {
-    pub fn new(reg: &'a Registry, lang: LangId, opts: ScanOptions) -> Self {
-        Self {
-            reg,
-            lang,
-            opts,
-            bytes: 0,
-            counts: Counts::default(),
-        }
-    }
-
-    pub fn feed(&mut self, chunk: &[u8]) {
-        self.bytes += chunk.len() as u64;
-        let _ = (self.reg, self.opts);
-    }
-
-    pub fn finish(self) -> FileReport {
-        FileReport {
-            lang: self.lang,
-            class: FileClass::Source,
-            counts: self.counts,
-            bytes: self.bytes,
-            children: SmallVec::new(),
-            tokens: 0,
-            complexity: 0,
-            is_binary: false,
-            is_minified: false,
-        }
-    }
+    scanner::scan(reg, lang, data, opts, true)
 }
