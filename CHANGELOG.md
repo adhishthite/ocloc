@@ -9,14 +9,15 @@ The format is based on Keep a Changelog and adheres to Semantic Versioning.
 ## [2.0.0] - 2026-12-06
 
 ### Added
-- **3-crate pure-Rust workspace** (`ocloc-core`, `ocloc-git`, `ocloc`) with zero C/OpenSSL dependencies and zero `unsafe` outside the differentially-tested SIMD scanner kernel.
+- **3-crate pure-Rust workspace** (`ocloc-core`, `ocloc-git`, `ocloc`) with zero C/OpenSSL dependencies (`--no-default-features` builds a 2.5 MiB scan-only binary) and `#![deny(unsafe_code)]` everywhere outside the differentially-tested SIMD scanner kernel.
 - **196 built-in languages** compiled at build time into static PHF lookup tables (`languages.toml` + `build.rs`), plus custom user languages in `.ocloc.toml`.
-- **Byte-level SIMD-accelerated lexical scanner** (NEON `vqtbl1q_u8` + x86_64 AVX2/SSSE3 `pshufb` exact nibble-LUTs): handles strings, raw strings, escapes, nested block comments, heredocs, Python/Elixir docstrings (`--docstrings comment|code`), embedded languages (HTML/Vue/Svelte/Astro/Markdown via `--embedded nested|split|ignore`), UTF-8/UTF-16 BOMs, binary detection, and O(1)-memory streaming for large files (> 1 MiB).
+- **Byte-level SIMD-accelerated lexical scanner** (32-byte unrolled NEON `vqtbl1q_u8` + x86_64 AVX2/SSSE3 `pshufb` exact nibble-LUTs): handles strings, raw strings, escapes, nested block comments, heredocs, Python/Elixir docstrings (`--docstrings comment|code`), embedded languages (HTML/Vue/Svelte/Astro/Markdown via `--embedded nested|split|ignore`), UTF-8/UTF-16 BOMs, binary detection, and O(1)-memory streaming for files over 1 MiB (`WHOLE_MAX = 1 MiB`).
 - **Automatic file classification**: `Source`, `Test`, `Docs`, `Config`, `Generated`, `Vendored`, and `Minified` (generated/vendored/minified excluded from headline totals with a visible footer; pass `--all` to include).
 - **LLM token counting & context budgeting**: single-pass fast `--tokens` estimator (`≈`), optional exact BPE (`--features tokens-exact` for `o200k`/`cl100k`), `--budget`, `ocloc context`, and `ocloc brief`.
-- **Next-gen Git intelligence (`gix` + `imara-diff`)**: parallel hunk-accurate `ocloc diff` (physical churn + net + reclassification + inverted-index rename detection + CI exit code `2` policy gates), `ocloc --rev`, `ocloc compare`, OID-memoized `ocloc history`, and rename-tracking `ocloc hotspots`.
+- **Next-gen Git intelligence (`gix` + `imara-diff`)**: parallel hunk-accurate `ocloc diff` (physical churn + net + reclassification + two-pass exact-OID / line-hash inverted-index rename detection + CI exit code `2` policy gates), `ocloc --rev`, `ocloc compare`, OID-memoized `ocloc history`, and active-lineage rename-tracking `ocloc hotspots`.
 - **New exploration & audit subcommands**: `ocloc tree`, `ocloc explain`, `ocloc languages`, `ocloc config --print`, `ocloc completions`.
-- **7 deterministic output formats**: `--format table|json|ndjson|csv|md|html|github` (keeping `--json` and `--csv` aliases), including an offline interactive HTML treemap and history chart.
+- **7 deterministic output formats**: `--format table|json|ndjson|csv|md|html|github` (keeping `--json`, `--csv`, and `--markdown` aliases), including an offline interactive HTML treemap and SVG history trend chart.
+- **Cross-platform CI & releases**: multi-OS CI (Linux, macOS, Windows + MSRV 1.95) and Linux ARM64 release artifacts.
 
 ### Fixed
 - Fixed block-comment state poisoning from string literals (`"**/*.{}"`) and line comments (`// /*`).
