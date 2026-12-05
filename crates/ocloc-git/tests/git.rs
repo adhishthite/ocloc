@@ -1,0 +1,428 @@
+use ocloc_core::{Registry, ScanOptions};
+use ocloc_git::*;
+use std::{fs, path::Path, process::Command};
+use tempfile::TempDir;
+
+fn git(p: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(p)
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_DATE", "2026-01-01T12:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2026-01-01T12:00:00Z")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().into()
+}
+fn repo() -> TempDir {
+    let d = tempfile::tempdir().unwrap();
+    git(d.path(), &["init", "-q"]);
+    git(d.path(), &["config", "user.email", "test@example.invalid"]);
+    git(d.path(), &["config", "user.name", "Test"]);
+    d
+}
+fn write(p: &Path, name: &str, text: impl AsRef<[u8]>) {
+    let p = p.join(name);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+fn commit(p: &Path) {
+    git(p, &["add", "-A"]);
+    git(p, &["commit", "-qm", "test"]);
+}
+fn diff(p: &Path, source: DiffSource) -> DiffReport {
+    compute_diff(
+        p,
+        &DiffOptions {
+            source,
+            include_by_file: true,
+            ..Default::default()
+        },
+        Registry::builtin(),
+    )
+    .unwrap()
+}
+fn range(a: &str, b: &str) -> DiffSource {
+    DiffSource::Range {
+        base: Some(a.into()),
+        head: Some(b.into()),
+    }
+}
+fn object_count(p: &Path) -> usize {
+    fs::read_dir(p)
+        .unwrap()
+        .map(|e| {
+            let p = e.unwrap().path();
+            if p.is_dir() { object_count(&p) } else { 1 }
+        })
+        .sum()
+}
+#[test]
+fn staged_added_file_does_not_write_objects_or_read_worktree() {
+    let d = repo();
+    let p = d.path();
+    write(p, "old.rs", "fn old() {}\n");
+    commit(p);
+    write(p, "new.rs", "fn a() {}\nfn b() {}\nfn c() {}\n");
+    git(p, &["add", "new.rs"]);
+    write(p, "new.rs", "disk content is irrelevant\n");
+    let n = object_count(&p.join(".git/objects"));
+    let r = diff(p, DiffSource::Staged);
+    assert_eq!(r.totals.total_added, 3);
+    assert_eq!(r.totals.total_removed, 0);
+    assert_eq!(r.totals.total_net, 3);
+    assert_eq!(object_count(&p.join(".git/objects")), n);
+}
+#[test]
+fn nested_worktree_paths_use_repository_root() {
+    let d = repo();
+    let p = d.path();
+    write(p, "sub/deep/a.rs", "fn a() {}\n");
+    commit(p);
+    write(p, "sub/deep/a.rs", "fn a() {}\nfn b() {}\n");
+    let r = diff(
+        &p.join("sub/deep"),
+        DiffSource::Worktree {
+            include_untracked: false,
+        },
+    );
+    assert_eq!(r.totals.total_added, 1);
+    assert_eq!(r.totals.total_net, 1);
+}
+#[test]
+fn annotated_tags_and_detached_head() {
+    let d = repo();
+    let p = d.path();
+    write(p, "a.rs", "fn a() {}\n");
+    commit(p);
+    git(p, &["tag", "-am", "base", "base"]);
+    write(p, "a.rs", "fn a() {}\nfn b() {}\n");
+    commit(p);
+    git(p, &["tag", "-am", "head", "tip"]);
+    assert_eq!(diff(p, range("base", "tip")).totals.total_added, 1);
+    git(p, &["checkout", "--detach", "-q", "tip"]);
+    assert_eq!(diff(p, DiffSource::default()).totals.total_added, 1);
+    assert_eq!(diff(p, DiffSource::Staged).files_total, 0);
+}
+#[test]
+fn unborn_head_compares_empty_tree_against_index() {
+    let d = repo();
+    write(d.path(), "a.rs", "fn a() {}\nfn b() {}\n");
+    git(d.path(), &["add", "."]);
+    let n = object_count(&d.path().join(".git/objects"));
+    let r = diff(d.path(), DiffSource::Staged);
+    assert_eq!(r.totals.total_added, 2);
+    assert_eq!(r.totals.total_removed, 0);
+    assert_eq!(object_count(&d.path().join(".git/objects")), n);
+}
+#[test]
+fn equal_size_rewrite_has_physical_churn() {
+    let d = repo();
+    let p = d.path();
+    write(
+        p,
+        "a.rs",
+        (0..50)
+            .map(|i| format!("let old_{i} = {i};\n"))
+            .collect::<String>(),
+    );
+    commit(p);
+    write(
+        p,
+        "a.rs",
+        (0..50)
+            .map(|i| format!("let new_{i} = {i};\n"))
+            .collect::<String>(),
+    );
+    commit(p);
+    let r = diff(p, DiffSource::default());
+    assert_eq!(r.totals.total_added, 50);
+    assert_eq!(r.totals.total_removed, 50);
+    assert_eq!(r.totals.total_net, 0);
+}
+#[test]
+fn binary_addition_is_skipped() {
+    let d = repo();
+    write(d.path(), "a.rs", "fn a() {}\n");
+    commit(d.path());
+    write(d.path(), "a.png", b"\x89PNG\r\n\x1a\n\0binary");
+    git(d.path(), &["add", "."]);
+    let r = diff(d.path(), DiffSource::Staged);
+    assert_eq!(r.files_binary_skipped, 1);
+    assert_eq!(r.totals.churn, 0);
+}
+#[test]
+fn pure_and_modified_renames() {
+    let d = repo();
+    let p = d.path();
+    write(p, "a.rs", "fn a() {}\nfn b() {}\nfn c() {}\n");
+    commit(p);
+    git(p, &["mv", "a.rs", "b.rs"]);
+    commit(p);
+    let r = diff(p, DiffSource::default());
+    assert_eq!(r.files_renamed, 1);
+    assert_eq!(r.totals.churn, 0);
+    assert_eq!(r.by_file[0].status, DiffStatus::Renamed);
+    git(p, &["mv", "b.rs", "c.py"]);
+    write(p, "c.py", "fn a() {}\nfn b() {}\nfn d() {}\n");
+    commit(p);
+    let r = diff(p, DiffSource::default());
+    assert_eq!(r.files_renamed, 1);
+    assert_eq!(r.totals.churn, 2);
+    assert_eq!(r.by_file[0].old_path.as_deref(), Some(Path::new("b.rs")));
+    assert_eq!(r.by_file[0].new_path.as_deref(), Some(Path::new("c.py")));
+}
+#[test]
+fn numstat_parity_for_add_modify_delete_rename() {
+    let d = repo();
+    let p = d.path();
+    write(p, "mod.rs", "fn a() {}\nfn b() {}\n");
+    write(p, "del.rs", "fn delete() {}\n");
+    write(p, "move.rs", "fn stay() {}\n");
+    commit(p);
+    write(p, "mod.rs", "fn a() {}\nfn change() {}\nfn c() {}\n");
+    write(p, "add.rs", "fn added() {}\n");
+    fs::remove_file(p.join("del.rs")).unwrap();
+    git(p, &["mv", "move.rs", "renamed.rs"]);
+    commit(p);
+    let stat = git(
+        p,
+        &[
+            "diff",
+            "--numstat",
+            "--diff-algorithm=histogram",
+            "HEAD~1",
+            "HEAD",
+        ],
+    );
+    let mut added = 0;
+    let mut removed = 0;
+    for line in stat.lines() {
+        let cols: Vec<_> = line.split('\t').collect();
+        added += cols[0].parse::<u64>().unwrap();
+        removed += cols[1].parse::<u64>().unwrap();
+    }
+    let r = diff(p, DiffSource::default());
+    assert_eq!(
+        (r.totals.total_added, r.totals.total_removed),
+        (added, removed)
+    );
+    assert_eq!(
+        (
+            r.files_added,
+            r.files_modified,
+            r.files_deleted,
+            r.files_renamed
+        ),
+        (1, 1, 1, 1)
+    );
+}
+#[test]
+fn default_base_uses_selected_head() {
+    let d = repo();
+    let p = d.path();
+    write(p, "a.rs", "fn a() {}\n");
+    commit(p);
+    write(p, "a.rs", "fn a() {}\nfn b() {}\n");
+    commit(p);
+    git(p, &["tag", "selected"]);
+    write(p, "a.rs", "fn a() {}\nfn b() {}\nfn c() {}\nfn d() {}\n");
+    commit(p);
+    assert_eq!(
+        diff(
+            p,
+            DiffSource::Range {
+                base: None,
+                head: Some("selected".into())
+            }
+        )
+        .totals
+        .total_added,
+        1
+    );
+}
+#[test]
+fn untracked_nested_files_respect_ignores() {
+    let d = repo();
+    let p = d.path();
+    write(p, "a.rs", "fn a() {}\n");
+    write(p, ".gitignore", "ignored/\n");
+    commit(p);
+    write(p, "new/nested/a.rs", "fn b() {}\n");
+    write(p, "ignored/a.rs", "fn ignored() {}\n");
+    assert_eq!(
+        diff(
+            p,
+            DiffSource::Worktree {
+                include_untracked: false
+            }
+        )
+        .files_total,
+        0
+    );
+    let r = diff(
+        p,
+        DiffSource::Worktree {
+            include_untracked: true,
+        },
+    );
+    assert_eq!(r.files_total, 1);
+    assert_eq!(r.totals.total_added, 1);
+}
+#[test]
+fn snapshots_history_and_hotspots_are_stub_compatible() {
+    let d = repo();
+    let p = d.path();
+    write(p, "a.rs", "fn a() {}\n");
+    commit(p);
+    write(p, "b.rs", "fn b() {}\n");
+    commit(p);
+    let reg = Registry::builtin();
+    let scan = ScanOptions {
+        compute_complexity: true,
+        compute_tokens: true,
+        ..Default::default()
+    };
+    let snapshot = scan_revision(p, "HEAD", reg, &scan, &Default::default()).unwrap();
+    let history = compute_history(
+        p,
+        &HistoryOptions {
+            scan,
+            ..Default::default()
+        },
+        reg,
+    )
+    .unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[1].counts, snapshot.counts);
+    let comparison = compare_revisions(p, "HEAD~1", "HEAD", reg, &scan).unwrap();
+    let hotspots = compute_hotspots(
+        p,
+        &HotspotOptions {
+            since_days: None,
+            ..Default::default()
+        },
+        reg,
+    )
+    .unwrap();
+    if reg.detect(Path::new("a.rs"), b"fn a() {}\n").is_some() {
+        assert_eq!(snapshot.files, 2);
+        assert_eq!(comparison.delta.total_net, 1);
+        assert_eq!(history.iter().map(|h| h.cache_misses).sum::<usize>(), 2);
+        assert_eq!(history.iter().map(|h| h.cache_hits).sum::<usize>(), 1);
+        assert_eq!(hotspots.len(), 2);
+        assert!(hotspots.iter().all(|h| h.churn == 1 && h.commits == 1));
+    } else {
+        assert_eq!(snapshot.files, 0);
+        assert!(hotspots.is_empty());
+    }
+    git(p, &["clone", "--bare", ".", "bare.git"]);
+    let bare = scan_revision(&p.join("bare.git"), "HEAD", reg, &scan, &Default::default()).unwrap();
+    assert_eq!(bare.counts, snapshot.counts);
+}
+#[test]
+fn filters_and_missing_refs() {
+    let d = repo();
+    let p = d.path();
+    write(p, "a.rs", "fn a() {}\n");
+    commit(p);
+    write(p, "src/b.rs", "fn b() {}\n");
+    write(p, "x.py", "x = 1\n");
+    commit(p);
+    let opts = DiffOptions {
+        pathspecs: vec!["src/**".into()],
+        ..Default::default()
+    };
+    assert_eq!(
+        compute_diff(p, &opts, Registry::builtin())
+            .unwrap()
+            .files_total,
+        1
+    );
+    assert!(
+        compute_diff(
+            p,
+            &DiffOptions {
+                source: range("missing", "HEAD"),
+                ..Default::default()
+            },
+            Registry::builtin()
+        )
+        .is_err()
+    );
+    assert!(
+        compute_history(
+            p,
+            &HistoryOptions {
+                interval: HistoryInterval::Commits(0),
+                ..Default::default()
+            },
+            Registry::builtin()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn merge_base_uses_common_ancestor() {
+    let d = repo();
+    let p = d.path();
+    write(p, "a.rs", "fn a() {}\n");
+    commit(p);
+    git(p, &["branch", "other"]);
+    write(p, "a.rs", "fn a() {}\nfn b() {}\n");
+    commit(p);
+    let r = diff(
+        p,
+        DiffSource::MergeBase {
+            target: "other".into(),
+            head: None,
+        },
+    );
+    assert_eq!(r.totals.total_added, 1);
+}
+#[test]
+fn final_newline_and_non_utf8_text_are_physical_changes() {
+    let d = repo();
+    let p = d.path();
+    write(p, "a.rs", b"let x = \xff;");
+    commit(p);
+    write(p, "a.rs", b"let x = \xff;\n");
+    commit(p);
+    let r = diff(p, DiffSource::default());
+    assert_eq!(
+        (
+            r.totals.total_added,
+            r.totals.total_removed,
+            r.totals.total_net
+        ),
+        (1, 1, 0)
+    );
+}
+#[test]
+fn full_file_context_reclassifies_unchanged_lines() {
+    let d = repo();
+    let p = d.path();
+    let before = "fn a() {}\nfn b() {}\n";
+    write(p, "a.rs", before);
+    commit(p);
+    write(p, "a.rs", format!("/*\n{before}*/\n"));
+    commit(p);
+    let r = diff(p, DiffSource::default());
+    assert_eq!((r.totals.total_added, r.totals.total_removed), (2, 0));
+    if Registry::builtin()
+        .detect(Path::new("a.rs"), before.as_bytes())
+        .is_some()
+    {
+        assert_eq!(r.totals.reclassified_to_comment, 2);
+        assert_eq!(r.totals.reclassified_lines, 2);
+        assert_eq!(r.totals.code_net, -2);
+    }
+}
