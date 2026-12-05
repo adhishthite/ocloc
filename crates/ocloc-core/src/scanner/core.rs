@@ -8,6 +8,7 @@
 
 use memchr::{memchr, memchr2, memchr3};
 
+use super::simd::CodeMatcher;
 use crate::lang::langs;
 use crate::lang::syntax::*;
 use crate::{LangId, LineClass, Registry};
@@ -102,6 +103,8 @@ pub(crate) struct Core<'r> {
     reg: &'r Registry,
     syn: &'r Syntax,
     set: &'r [bool; 256],
+    /// Finds the next `set` byte (SIMD where the set is small).
+    matcher: CodeMatcher,
     mode: Mode,
     pub(crate) flags: u8,
     esc_nl: bool,
@@ -181,6 +184,7 @@ impl<'r> Core<'r> {
             reg,
             syn,
             set: syn.code_set(cx),
+            matcher: syn.code_matcher(cx),
             mode: Mode::Code,
             flags: 0,
             esc_nl: false,
@@ -288,21 +292,20 @@ impl<'r> Core<'r> {
             match self.mode {
                 Mode::Code => {
                     let set = self.set;
-                    if self.flags & CODE != 0 {
+                    if self.flags & CODE == 0 {
+                        // Leading whitespace: the first other plain byte makes a code line.
                         while p < limit && !set[buf[p] as usize] {
-                            p += 1;
-                        }
-                    } else {
-                        while p < limit {
                             let b = buf[p];
-                            if set[b as usize] {
-                                break;
-                            }
+                            p += 1;
                             if !is_ws(b) {
                                 self.flags |= CODE;
+                                break;
                             }
-                            p += 1;
                         }
+                    }
+                    if self.flags & CODE != 0 {
+                        // The line is code: only `set` bytes matter until the next decision.
+                        p += self.matcher.find(&buf[p..limit], set).unwrap_or(limit - p);
                     }
                     if p >= limit {
                         break;

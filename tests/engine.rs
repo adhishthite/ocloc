@@ -305,7 +305,7 @@ fn multiple_roots_and_explicit_files() {
 #[test]
 fn large_files_stream_with_identical_counts() {
     let d = tempfile::tempdir().unwrap();
-    // ~9.6 MB: above the 8 MiB whole-read limit.
+    // ~9.6 MB: above the 1 MiB whole-read limit.
     let body = "fn f() {}\n// note\n\n".repeat(480_000);
     write(d.path(), "big.rs", &body);
     let mut c = cfg(d.path());

@@ -2,6 +2,7 @@
 //! machine), embedded-language regions, encoding handling, and O(1)-memory streaming.
 
 mod core;
+pub(crate) mod simd;
 pub(crate) mod tokens;
 
 use memchr::memchr;
