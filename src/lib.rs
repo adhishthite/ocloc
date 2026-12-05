@@ -1,8 +1,7 @@
-pub mod analyzer;
-pub mod cli;
-pub mod formatters;
-pub mod languages;
-pub mod traversal;
-pub mod types;
-pub mod types_diff;
-pub mod vcs;
+pub use ocloc_core as core;
+#[cfg(feature = "git")]
+pub use ocloc_git as git;
+
+pub fn run() -> anyhow::Result<()> {
+    Ok(())
+}

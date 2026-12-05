@@ -212,7 +212,6 @@ check: fmt-check lint test
 clean:
 	@echo "$(YELLOW)Cleaning build artifacts...$(NC)"
 	@$(CARGO) clean
-	@rm -f Cargo.lock
 	@echo "$(GREEN)✓ Clean complete$(NC)"
 
 ## doc: Generate and open documentation
