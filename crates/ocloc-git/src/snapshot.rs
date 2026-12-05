@@ -67,7 +67,7 @@ pub(crate) fn matches_path(
         !path
             .extension()
             .and_then(|x| x.to_str())
-            .is_some_and(|x| s.contains(x))
+            .is_some_and(|x| s.contains(&x.to_ascii_lowercase()))
     }) {
         return Ok(false);
     }
