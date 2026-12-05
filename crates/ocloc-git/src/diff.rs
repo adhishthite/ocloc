@@ -348,7 +348,7 @@ pub(crate) fn changes(
             }
             // Common boilerplate cannot seed candidates, but still contributes
             // to the exact multiset similarity of shortlisted pairs.
-            let max_postings = 16.max(before.len() / 5);
+            let max_postings = 16.max(before.len() / 10).min(64);
             index.retain(|_, postings| postings.len() <= max_postings);
             let mut pairs = Vec::new();
             for (j, b) in &after {

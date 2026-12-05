@@ -302,7 +302,9 @@ fn region_end(end: RegionEnd, buf: &[u8], p: usize, fin: bool) -> (usize, bool) 
                     return (q, false);
                 }
                 let exact = ch == b'-';
-                if is_fence_line(w, ch, n, exact) && (memchr(b'\n', w).is_some() || fin) {
+                if is_fence_line(w, ch, n, exact)
+                    && (memchr(b'\n', w).is_some() || (fin && q + w.len() == len))
+                {
                     return (q, true);
                 }
                 match memchr(b'\n', &buf[q..]) {

@@ -491,6 +491,8 @@ pub fn display_path(path: &Path) -> String {
     let s = p.to_string_lossy();
     if s.is_empty() {
         ".".into()
+    } else if cfg!(windows) {
+        s.replace('\\', "/")
     } else {
         s.into_owned()
     }

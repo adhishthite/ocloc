@@ -59,9 +59,20 @@ pub fn compute_hotspots(
         scan: opts.scan,
         ..Default::default()
     };
+    let mut scan = opts.scan;
+    scan.compute_complexity = true;
+    let snapshot = crate::snapshot::scan_revision(path, "HEAD", reg, &scan, &Default::default())?;
+    let mut active: HashMap<PathBuf, PathBuf> = snapshot
+        .by_file
+        .iter()
+        .filter(|f| !f.report.class.is_excluded_by_default())
+        .map(|f| (f.path.clone(), f.path.clone()))
+        .collect();
     let mut touches = HashMap::<PathBuf, (u64, u64)>::new();
-    let mut head_alias = HashMap::<PathBuf, PathBuf>::new();
     for (oid, ts, _) in history {
+        if active.is_empty() {
+            break;
+        }
         if cutoff.is_some_and(|c| ts < c) {
             continue;
         }
@@ -81,24 +92,41 @@ pub fn compute_hotspots(
             .par_iter()
             .map(|(a, b, s)| diff::analyze(&shared.to_thread_local(), a, b, *s, &diff_opts, reg))
             .collect::<Result<Vec<_>>>()?;
+        // Stage rename transitions per commit so two files swapped in one commit don't collide.
+        let mut next_aliases = Vec::new();
         for row in rows.into_iter().flatten().filter(|r| !r.binary) {
-            let canonical = head_alias
-                .get(&row.path)
-                .cloned()
-                .unwrap_or_else(|| row.path.clone());
-            if row.status == DiffStatus::Renamed
-                && let Some(old_path) = row.old_path
-            {
-                head_alias.insert(old_path, canonical.clone());
-            }
+            let canonical = match row.status {
+                DiffStatus::Renamed => {
+                    let Some(c) = active.remove(&row.path) else {
+                        continue;
+                    };
+                    if let Some(old_path) = row.old_path {
+                        next_aliases.push((old_path, c.clone()));
+                    }
+                    c
+                }
+                DiffStatus::Added => {
+                    let Some(c) = active.remove(&row.path) else {
+                        continue;
+                    };
+                    c
+                }
+                DiffStatus::Modified => {
+                    let Some(c) = active.get(&row.path).cloned() else {
+                        continue;
+                    };
+                    c
+                }
+                DiffStatus::Deleted => continue,
+            };
             let entry = touches.entry(canonical).or_default();
             entry.0 += 1;
             entry.1 += row.delta.churn;
         }
+        for (old_path, canonical) in next_aliases {
+            active.insert(old_path, canonical);
+        }
     }
-    let mut scan = opts.scan;
-    scan.compute_complexity = true;
-    let snapshot = crate::snapshot::scan_revision(path, "HEAD", reg, &scan, &Default::default())?;
     let mut out: Vec<_> = snapshot
         .by_file
         .into_iter()

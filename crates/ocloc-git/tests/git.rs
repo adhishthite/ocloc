@@ -858,3 +858,29 @@ fn hotspots_preserve_churn_across_chained_renames() {
     assert_eq!(rows[0].churn, 150);
     assert_eq!(rows[0].code, 50);
 }
+
+#[test]
+fn hotspots_ignore_unrelated_deleted_file_at_same_path() {
+    let d = repo();
+    let p = d.path();
+    write(p, "a.rs", "fn alpha() {}\nfn beta() {}\n");
+    write(p, "b.rs", "fn unrelated_one() {}\nfn unrelated_two() {}\n");
+    commit(p);
+    git(p, &["rm", "b.rs"]);
+    commit(p);
+    git(p, &["mv", "a.rs", "b.rs"]);
+    commit(p);
+    let rows = compute_hotspots(
+        p,
+        &HotspotOptions {
+            since_days: None,
+            ..Default::default()
+        },
+        Registry::builtin(),
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, Path::new("b.rs"));
+    assert_eq!(rows[0].commits, 2);
+    assert_eq!(rows[0].churn, 2);
+}
