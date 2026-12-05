@@ -26,118 +26,128 @@ pub struct FormatOptions {
     pub budget: Option<u64>,
 }
 
-pub fn render_scan(report: &ScanReport, format: OutputFormat, _opts: &FormatOptions) -> String {
+mod csv_fmt;
+#[cfg(feature = "git")]
+mod git_tables;
+mod github;
+mod html;
+mod json;
+mod markdown;
+mod table;
+
+fn render<T: serde::Serialize + ?Sized>(
+    value: &T,
+    doc: table::Document,
+    format: OutputFormat,
+    opts: &FormatOptions,
+    kind: &str,
+) -> String {
     match format {
-        OutputFormat::Json => serde_json::to_string_pretty(report).unwrap_or_default(),
-        _ => format!(
-            "{} files, {} code\n",
-            report.totals.files, report.totals.counts.code
-        ),
+        OutputFormat::Table => table::render(&doc, opts),
+        OutputFormat::Json => json::pretty(value),
+        OutputFormat::Ndjson => json::ndjson(value, opts.summary_only),
+        OutputFormat::Csv => csv_fmt::render(&doc),
+        OutputFormat::Markdown | OutputFormat::GitHub => markdown::render(&doc),
+        OutputFormat::Html => html::render(value, &doc, kind),
     }
 }
-
+pub fn render_scan(report: &ScanReport, format: OutputFormat, opts: &FormatOptions) -> String {
+    render(report, table::scan(report, opts), format, opts, "scan")
+}
 pub fn render_tree(
     tree: &TreeNode,
     report: &ScanReport,
     format: OutputFormat,
-    _opts: &FormatOptions,
+    opts: &FormatOptions,
 ) -> String {
-    match format {
-        OutputFormat::Json => serde_json::to_string_pretty(tree).unwrap_or_default(),
-        _ => format!("{} ({} code)\n", tree.name, report.totals.counts.code),
-    }
+    render(
+        tree,
+        table::tree(
+            tree,
+            &FormatOptions {
+                show_tokens: opts.show_tokens || report.show_tokens,
+                tokens_exact: report.tokens_exact,
+                ..*opts
+            },
+        ),
+        format,
+        opts,
+        "tree",
+    )
 }
-
 pub fn render_context(
     manifest: &ContextManifest,
     format: OutputFormat,
-    _opts: &FormatOptions,
+    opts: &FormatOptions,
 ) -> String {
-    match format {
-        OutputFormat::Json => serde_json::to_string_pretty(manifest).unwrap_or_default(),
-        _ => format!("{}/{} tokens\n", manifest.used_tokens, manifest.available),
-    }
+    render(manifest, table::context(manifest), format, opts, "context")
 }
-
-pub fn render_brief(brief: &BriefReport, format: OutputFormat, _opts: &FormatOptions) -> String {
-    match format {
-        OutputFormat::Json => serde_json::to_string_pretty(brief).unwrap_or_default(),
-        _ => format!("# Brief: {}\n", brief.root),
-    }
+pub fn render_brief(brief: &BriefReport, format: OutputFormat, opts: &FormatOptions) -> String {
+    render(brief, table::brief(brief), format, opts, "brief")
 }
-
 pub fn render_explain(
     report: &ExplainReport,
     format: OutputFormat,
-    _opts: &FormatOptions,
+    opts: &FormatOptions,
 ) -> String {
-    match format {
-        OutputFormat::Json => serde_json::to_string_pretty(report).unwrap_or_default(),
-        _ => format!("{}: {}\n", report.path, report.language),
-    }
+    render(report, table::explain(report), format, opts, "explain")
 }
-
 pub fn render_languages(
     langs: &[LanguageListEntry],
     format: OutputFormat,
-    _opts: &FormatOptions,
+    opts: &FormatOptions,
 ) -> String {
-    match format {
-        OutputFormat::Json => serde_json::to_string_pretty(langs).unwrap_or_default(),
-        _ => format!("{} languages\n", langs.len()),
-    }
+    render(langs, table::languages(langs), format, opts, "languages")
 }
-
 #[cfg(feature = "git")]
 pub fn render_diff(
     report: &crate::report::DiffCliReport,
     format: OutputFormat,
-    _opts: &FormatOptions,
+    opts: &FormatOptions,
 ) -> String {
-    match format {
-        OutputFormat::Json => serde_json::to_string_pretty(report).unwrap_or_default(),
-        _ => format!(
-            "files: {}, +{} -{}\n",
-            report.diff.files_total, report.diff.totals.code_added, report.diff.totals.code_removed
-        ),
-    }
+    let annotations = if format == OutputFormat::GitHub {
+        github::annotations(&report.violations)
+    } else {
+        String::new()
+    };
+    annotations + &render(report, git_tables::diff(report, opts), format, opts, "diff")
 }
-
 #[cfg(feature = "git")]
 pub fn render_compare(
     cmp: &ocloc_git::RevisionComparison,
     format: OutputFormat,
-    _opts: &FormatOptions,
+    opts: &FormatOptions,
 ) -> String {
-    match format {
-        OutputFormat::Json => serde_json::to_string_pretty(cmp).unwrap_or_default(),
-        _ => format!(
-            "{} -> {}: net {}\n",
-            cmp.base.revision.short, cmp.head.revision.short, cmp.delta.total_net
-        ),
-    }
+    render(cmp, git_tables::compare(cmp), format, opts, "compare")
 }
-
 #[cfg(feature = "git")]
 pub fn render_history(
     points: &[ocloc_git::HistoryPoint],
     format: OutputFormat,
-    _opts: &FormatOptions,
+    opts: &FormatOptions,
 ) -> String {
-    match format {
-        OutputFormat::Json => serde_json::to_string_pretty(points).unwrap_or_default(),
-        _ => format!("{} history points\n", points.len()),
-    }
+    render(
+        points,
+        git_tables::history(points, opts),
+        format,
+        opts,
+        "history",
+    )
 }
-
 #[cfg(feature = "git")]
 pub fn render_hotspots(
     entries: &[ocloc_git::HotspotEntry],
     format: OutputFormat,
-    _opts: &FormatOptions,
+    opts: &FormatOptions,
 ) -> String {
-    match format {
-        OutputFormat::Json => serde_json::to_string_pretty(entries).unwrap_or_default(),
-        _ => format!("{} hotspots\n", entries.len()),
-    }
+    render(
+        entries,
+        git_tables::hotspots(entries),
+        format,
+        opts,
+        "hotspots",
+    )
 }
+
+#[cfg(test)]
+mod tests;
