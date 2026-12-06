@@ -491,3 +491,62 @@ fn scan_survives_a_low_descriptor_limit() {
         assert_eq!(scan(Some(limit)), free, "ulimit -n {limit}");
     }
 }
+
+/// Pack descriptors opened across many roots or many packs must stay inside `RLIMIT_NOFILE`
+/// so `OCLOC_GIT_OBJECTS=1` matches `OCLOC_GIT_OBJECTS=0` with zero file errors.
+#[cfg(all(feature = "git", unix))]
+#[test]
+fn packed_multi_root_survives_low_descriptor_limit() {
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path();
+    let git = |args: &[&str]| {
+        let st = Command::new("git")
+            .args(args)
+            .current_dir(r)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?} failed");
+    };
+    git(&["init", "-q"]);
+    let mut roots = Vec::new();
+    for i in 0..80 {
+        let dir = format!("d{i}");
+        write(r, &format!("{dir}/a.rs"), RUST);
+        roots.push(dir);
+    }
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "init"]);
+    git(&["repack", "-adq"]);
+
+    let run = |limit: u32, git_objects: &str| {
+        let script = format!("ulimit -n {limit} && exec \"$0\" \"$@\"");
+        let out = Command::new("sh")
+            .args(["-c", &script, env!("CARGO_BIN_EXE_ocloc")])
+            .args(["--json", "--stats", "-j", "8"])
+            .args(&roots)
+            .current_dir(r)
+            .env("OCLOC_GIT_OBJECTS", git_objects)
+            .env("XDG_CONFIG_HOME", r.join(".no-user-config"))
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        let mut v = json(&out);
+        assert_eq!(
+            v["stats"]["files_errored"], 0,
+            "limit={limit} git_objects={git_objects}"
+        );
+        v["stats"]["elapsed_seconds"] = Value::Null;
+        v
+    };
+    for limit in [48, 64, 96] {
+        let off = run(limit, "0");
+        let on = run(limit, "1");
+        assert_eq!(on, off, "parity mismatch at ulimit -n {limit}");
+    }
+}

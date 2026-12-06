@@ -747,3 +747,83 @@ fn discover_reads_the_process_environment() {
         assert_served(&blobs, p, "a.txt");
     }
 }
+
+#[test]
+fn tilde_double_slash_attributes_file_is_vetted() {
+    let d = packed_repo(&["a.rs"]);
+    let p = d.path();
+    let home = tempfile::tempdir().unwrap();
+    fs::write(home.path().join("evil.attrs"), "*.rs filter=rot13\n").unwrap();
+    git(p, &["config", "core.attributesFile", "~//evil.attrs"]);
+    let host = Host {
+        home: Some(home.path().as_os_str().to_os_string()),
+        ..Host::isolated()
+    };
+    assert!(
+        WorktreeBlobs::discover_with(p, LIMIT, &host).is_none(),
+        "~//evil.attrs must resolve under $HOME, not /evil.attrs"
+    );
+}
+
+#[test]
+fn relative_xdg_config_home_disables_reads() {
+    let d = packed_repo(&["a.rs"]);
+    let host = Host {
+        xdg_config_home: Some("relative-xdg".into()),
+        ..Host::isolated()
+    };
+    assert!(WorktreeBlobs::discover_with(d.path(), LIMIT, &host).is_none());
+}
+
+#[test]
+fn replace_refs_disable_reads() {
+    let d = repo();
+    let p = d.path();
+    write(p, "a.txt", "aaaa\n");
+    write(p, "b.txt", "bbbb\n");
+    commit(p);
+    pack(p);
+    assert_served(&discover(p), p, "a.txt");
+
+    let a_oid = String::from_utf8(
+        Command::new("git")
+            .args(["rev-parse", "HEAD:a.txt"])
+            .current_dir(p)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let b_oid = String::from_utf8(
+        Command::new("git")
+            .args(["rev-parse", "HEAD:b.txt"])
+            .current_dir(p)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    git(p, &["replace", a_oid.trim(), b_oid.trim()]);
+    assert!(try_discover(p).is_none());
+}
+
+#[test]
+fn max_packs_caps_opened_pack_descriptors() {
+    let d = repo();
+    let p = d.path();
+    write(p, "a.txt", "one\n");
+    commit(p);
+    git(p, &["repack", "-d", "-q"]);
+    write(p, "b.txt", "two\n");
+    commit(p);
+    git(p, &["repack", "-d", "-q"]);
+    for f in ["a.txt", "b.txt"] {
+        age(p, f);
+    }
+    git(p, &["update-index", "--refresh"]);
+
+    assert!(WorktreeBlobs::discover_with_max_packs(p, LIMIT, 0).is_none());
+    if let Some(blobs) = WorktreeBlobs::discover_with_max_packs(p, LIMIT, 1) {
+        assert!(blobs.pack_count() <= 1);
+    }
+}

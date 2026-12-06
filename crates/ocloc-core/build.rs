@@ -218,6 +218,27 @@ fn generate(file: &LanguagesFile, c: &Checked) -> String {
             .iter()
             .map(|t| t[..1].to_string())
             .collect();
+        let quirks = l.quirk_bits();
+        // Built-in fast raw-string checks trigger on `"`/`#` after comment openers; verify
+        // no built-in language with those quirks has a comment starting with `#` or `"`.
+        if l.quirks
+            .iter()
+            .any(|q| matches!(q.as_str(), "rust_raw" | "cpp_raw" | "csharp_verbatim"))
+        {
+            for m in l
+                .line_comments
+                .iter()
+                .chain(&l.doc_line_comments)
+                .chain(l.block_comments.iter().map(|[a, _]| a))
+                .chain(&l.doc_block_comments)
+            {
+                assert!(
+                    !m.starts_with('#') && !m.starts_with('"'),
+                    "language {} has raw/verbatim quirk and comment marker {m:?} starting with # or \"",
+                    l.name
+                );
+            }
+        }
         writeln!(
             o,
             "    Syntax::build({}, &[{}], {}, {}, {}, {}, {}, {}, {}, {:#x}, Embedded::{}, {}, true),",
@@ -230,7 +251,7 @@ fn generate(file: &LanguagesFile, c: &Checked) -> String {
             quote_bytes(&triple),
             l.multiline_strings,
             l.nested_comments,
-            l.quirk_bits(),
+            quirks,
             EMBEDDED_VARIANTS[l.embedded_index()],
             l.category == "programming",
         )

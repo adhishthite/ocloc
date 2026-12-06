@@ -35,8 +35,8 @@
 - Edition: Rust 2024; `rustfmt` defaults; 4-space indentation.
 - Keep `ocloc-core` pure (no filesystem/Git/CLI deps) and `ocloc-git` 100% read-only (never write to `.git/objects` and never shell out to `git`).
 - In `src/engine/scan.rs`, `WorktreeBlobs::enter_dir` must run for a directory before any `blobs.read` for a file in it or below it. `ignore` guarantees this order (directory callback, then listing, then file work). Do not scan files before their directory callback. Each file resolves to the deepest scan root that contains it.
-- Parallel scans must keep working under a low `RLIMIT_NOFILE`: size inline scanning and cached directory descriptors from the limit (`FdPlan`), never from the thread count alone.
-- Parity rule: `OCLOC_GIT_OBJECTS=0` and `=1`, any `-j`, and the previous release must produce identical JSON (except `elapsed_seconds`). The `git_objects` tests in `tests/engine.rs` need the `git` binary on `PATH`.
+- Parallel scans must keep working under a low `RLIMIT_NOFILE`: budget open Git pack descriptors (`discover_with_max_packs`) and size inline scanning and cached directory descriptors (`FdPlan`) from the remaining limit, never from the thread count alone.
+- Parity rule: `OCLOC_GIT_OBJECTS=0` and `=1` and any `-j` must produce identical JSON (except `elapsed_seconds`), matching the previous release on all single-root and disjoint multi-root scans (overlapping multi-root scans like `ocloc . ./vendor/x` now resolve each file to the deepest containing root so classification is order-independent). The `git_objects` tests in `tests/engine.rs` need the `git` binary on `PATH`.
 - No `unsafe` anywhere outside `crates/ocloc-core/src/scanner/simd.rs`, and any SIMD kernel change must keep differential tests against the scalar reference passing for all built-in languages.
 - Prefer direct, simple, zero-allocation hot-path code over speculative abstractions.
 - Exit codes are part of the CLI contract: `0` = ok, `1` = runtime/usage error, `2` = diff policy violation.

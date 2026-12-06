@@ -479,6 +479,9 @@ impl Worker {
         rel: &Path,
         probe: PathProbe,
     ) -> Option<()> {
+        if blobs.is_disabled() {
+            return None;
+        }
         let md = std::fs::symlink_metadata(path).ok()?;
         // A file without a known language is usually finished after its detection sample.
         let want = match probe {
@@ -995,12 +998,35 @@ pub fn scan(cfg: &ScanConfig, reg: &Registry) -> Result<ScanReport> {
         total.merge(std::mem::take(&mut w.part));
     }
 
+    let threads = cfg.resolved_threads();
+    let fd_limit = descriptor_limit();
     if !dirs.is_empty() && cfg.git_objects_enabled() {
+        // Reserve enough descriptors for stdio + parallel walking (2 per thread for inline
+        // scans + `RESERVED_FDS`) so persistent pack handles can never starve `read_dir` or
+        // `open` under `RLIMIT_NOFILE`.
+        let mut pack_budget = fd_limit.map_or(usize::MAX, |l| {
+            usize::try_from(l.saturating_sub(RESERVED_FDS + 2 * threads as u64))
+                .unwrap_or(usize::MAX)
+        });
         ctx.blobs = dirs
             .iter()
-            .map(|d| WorktreeBlobs::discover(d, WHOLE_MAX))
+            .map(|d| {
+                if pack_budget == 0 {
+                    return None;
+                }
+                let b = WorktreeBlobs::discover_with_max_packs(d, WHOLE_MAX, pack_budget)?;
+                pack_budget = pack_budget.saturating_sub(b.pack_count());
+                Some(b)
+            })
             .collect();
     }
+    let opened_packs: u64 = ctx
+        .blobs
+        .iter()
+        .flatten()
+        .map(|b| b.pack_count() as u64)
+        .sum();
+    ctx.fds = FdPlan::for_limit(fd_limit.map(|l| l.saturating_sub(opened_packs)), threads);
     let ctx = Arc::new(ctx);
     if !dirs.is_empty() {
         walk_files(&ctx, &dirs, &mut total)?;
@@ -1202,8 +1228,20 @@ mod no_blobs {
     pub enum WorktreeBlobs {}
 
     impl WorktreeBlobs {
-        pub fn discover(_dir: &Path, _limit: u64) -> Option<Self> {
+        pub fn discover_with_max_packs(
+            _dir: &Path,
+            _limit: u64,
+            _max_packs: usize,
+        ) -> Option<Self> {
             None
+        }
+
+        pub fn pack_count(&self) -> usize {
+            match *self {}
+        }
+
+        pub fn is_disabled(&self) -> bool {
+            match *self {}
         }
 
         pub fn enter_dir(&self, _dir: &Path, _rel: &Path) {

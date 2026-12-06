@@ -237,9 +237,16 @@ struct Index {
     read_bits: u32,
 }
 
-fn stamp_of(sec: i64, nsec: i64) -> Stamp {
-    // Git stores `(unsigned int)` seconds.
-    (sec as u32, nsec as u32)
+fn checked_stamp_of(sec: i64, nsec: i64) -> Option<Stamp> {
+    // Git stores `(unsigned int)` seconds; reject pre-1970 or out-of-range timestamps so a
+    // negative value cannot wrap to `u32::MAX` and neutralize racy-git checks.
+    Some((u32::try_from(sec).ok()?, u32::try_from(nsec).ok()?))
+}
+
+fn ascii_ci_starts_with(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .get(..needle.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(needle))
 }
 
 /// True if the file may have changed after Git recorded `m` without a change of its stat
@@ -374,9 +381,10 @@ impl Index {
             let oid: Oid = fixed[40..60].try_into().ok()?;
             let (dir, name) =
                 path.split_at(path.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1));
-            // Any case: a case-insensitive file system finds `.GitAttributes` too.
+            // Any case: a case-insensitive file system finds `.GitAttributes` and
+            // differently-cased parent directories too.
             if name.eq_ignore_ascii_case(ATTRIBUTES)
-                && (prefix.starts_with(dir) || dir.starts_with(prefix))
+                && (ascii_ci_starts_with(prefix, dir) || ascii_ci_starts_with(dir, prefix))
             {
                 // Git reads attributes from the index whatever the flags say, and a sparse
                 // checkout leaves no file to vet. Only plain entries are understood here.
@@ -418,7 +426,7 @@ impl Index {
         if pos != end {
             return None;
         }
-        let stamp = stamp_of(md.mtime(), md.mtime_nsec());
+        let stamp = checked_stamp_of(md.mtime(), md.mtime_nsec())?;
         for (m, loc) in table.meta.iter().zip(&mut table.loc) {
             if racy(m, stamp, nsec) {
                 *loc = NO_LOC;
@@ -531,54 +539,102 @@ fn lookup_pack(
     Some(())
 }
 
-fn open_pack(path: &Path) -> Option<Pack> {
-    let file = File::open(path).ok()?;
-    let end = file.metadata().ok()?.len().checked_sub(20)?;
+fn is_fd_limit(err: &std::io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(libc_code) if libc_code == 24 || libc_code == 23)
+        || err.kind() == ErrorKind::OutOfMemory
+}
+
+enum OpenPack {
+    Ok(Pack),
+    Unusable,
+    FdLimit,
+}
+
+fn open_pack(path: &Path) -> OpenPack {
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if is_fd_limit(&e) => return OpenPack::FdLimit,
+        Err(_) => return OpenPack::Unusable,
+    };
+    let Some(end) = file.metadata().ok().and_then(|m| m.len().checked_sub(20)) else {
+        return OpenPack::Unusable;
+    };
     let mut magic = [0u8; 8];
-    read_exact_at(&file, &mut magic, 0)?;
+    if read_exact_at(&file, &mut magic, 0).is_none() {
+        return OpenPack::Unusable;
+    }
     let supported = &magic[..4] == b"PACK" && matches!(be32(&magic[4..]), 2 | 3);
-    (supported && end <= OFFSET_MASK).then_some(Pack { file, end })
+    if supported && end <= OFFSET_MASK {
+        OpenPack::Ok(Pack { file, end })
+    } else {
+        OpenPack::Unusable
+    }
 }
 
 /// Resolves every `PENDING` location to a pack offset, or to `NO_LOC`. `oids` and `locs`
-/// run in parallel.
-fn resolve(objects: &Path, oids: &[Oid], locs: &mut [u64]) -> Option<Vec<Pack>> {
+/// run in parallel. Opens at most `max_packs` pack descriptors; returns `None` (dropping all
+/// opened packs) if descriptor limits are hit.
+fn resolve(objects: &Path, oids: &[Oid], locs: &mut [u64], max_packs: usize) -> Option<Vec<Pack>> {
+    let cap = max_packs.min(MAX_PACKS);
+    if cap == 0 {
+        for loc in locs.iter_mut() {
+            if *loc == PENDING {
+                *loc = NO_LOC;
+            }
+        }
+        return Some(Vec::new());
+    }
     let mut wanted: Vec<u32> = (0..u32::try_from(locs.len()).ok()?)
         .filter(|&i| locs[i as usize] == PENDING)
         .collect();
     wanted.sort_unstable_by_key(|&i| oids[i as usize]);
 
     // Largest index first: it holds most objects, so later lookups stay short.
+    // Use `fs::metadata` so symlinked `.idx` files report the target length.
     let mut indexes: Vec<(u64, PathBuf)> = fs::read_dir(objects.join("pack"))
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "idx"))
-        .filter_map(|e| Some((e.metadata().ok()?.len(), e.path())))
+        .filter_map(|e| {
+            let path = e.path();
+            Some((fs::metadata(&path).ok()?.len(), path))
+        })
         .collect();
     indexes.sort_unstable_by(|a, b| b.cmp(a));
 
     let mut packs = Vec::new();
-    for (idx_len, idx_path) in indexes {
-        if wanted.is_empty() || packs.len() == MAX_PACKS {
+    for (_sort_len, idx_path) in indexes {
+        if wanted.is_empty() || packs.len() == cap {
             break;
         }
-        let Ok(idx) = File::open(&idx_path) else {
+        let idx = match File::open(&idx_path) {
+            Ok(f) => f,
+            Err(e) if is_fd_limit(&e) => return None,
+            Err(_) => continue,
+        };
+        let Ok(idx_len) = idx.metadata().map(|m| m.len()) else {
             continue;
         };
-        // The pack is opened at the first hit. `Some(None)` marks a pack that is unusable.
-        let mut pack: Option<Option<Pack>> = None;
+        // The pack is opened at the first hit.
+        let mut pack: Option<OpenPack> = None;
         let id = (packs.len() as u64) << PACK_SHIFT;
         // A failed lookup keeps the hits it reported: each one is valid by itself.
         lookup_pack(&idx, idx_len, oids, &wanted, &mut |slot, offset| {
-            let pack = pack.get_or_insert_with(|| open_pack(&idx_path.with_extension("pack")));
-            if pack.as_ref().is_some_and(|p| offset < p.end) {
+            let state = pack.get_or_insert_with(|| open_pack(&idx_path.with_extension("pack")));
+            if let OpenPack::Ok(p) = state
+                && offset < p.end
+            {
                 locs[slot as usize] = id | offset;
             }
         });
-        if let Some(Some(pack)) = pack {
-            wanted.retain(|&i| locs[i as usize] == PENDING);
-            packs.push(pack);
+        match pack {
+            Some(OpenPack::Ok(pack)) => {
+                wanted.retain(|&i| locs[i as usize] == PENDING);
+                packs.push(pack);
+            }
+            Some(OpenPack::FdLimit) => return None,
+            Some(OpenPack::Unusable) | None => {}
         }
     }
     for i in wanted {
@@ -683,7 +739,9 @@ impl<'a> Cursor<'a> {
                 // Extrapolate the rest of the stream from its ratio so far, plus a margin.
                 let want = match written {
                     0 => REFILL,
-                    _ => read.saturating_mul(out.len() - written) / written + read / 4 + 256,
+                    _ => (read.saturating_mul(out.len() - written) / written)
+                        .saturating_add(read / 4)
+                        .saturating_add(256),
                 };
                 self.fill(want.min(REFILL))?;
             }
@@ -798,12 +856,16 @@ fn attributes_file_is_safe(path: &Path) -> bool {
 }
 
 /// True if a configuration file that `gix` does not read cannot name another attributes
-/// file. Deliberately coarse: any mention of `attributesfile` or `include` counts.
+/// file or `attr.tree`. Deliberately coarse: any mention of `attributesfile`, `include`,
+/// `[attr`, or `attr.tree` counts.
 fn config_is_plain(path: &Path) -> bool {
     file_is_safe(path, |text| {
         let text = text.to_ascii_lowercase();
         let mentions = |word: &[u8]| text.windows(word.len()).any(|w| w == word);
-        !mentions(b"attributesfile") && !mentions(b"include")
+        !mentions(b"attributesfile")
+            && !mentions(b"include")
+            && !mentions(b"[attr")
+            && !mentions(b"attr.tree")
     })
 }
 
@@ -811,8 +873,17 @@ fn config_is_plain(path: &Path) -> bool {
 /// for the forms not resolved here: `~` without a home, `~user/`, `%(prefix)/`, and
 /// `:(optional)`.
 fn expand(value: &[u8], home: Option<&OsStr>) -> Option<PathBuf> {
-    if let Some(rest) = value.strip_prefix(b"~/") {
-        return Some(Path::new(home?).join(OsStr::from_bytes(rest)));
+    if let Some(mut rest) = value.strip_prefix(b"~/") {
+        // Strip repeated leading slashes so `Path::join` never discards `$HOME` on `~//...`.
+        while let Some(r) = rest.strip_prefix(b"/") {
+            rest = r;
+        }
+        let home = Path::new(home?);
+        return Some(if rest.is_empty() {
+            home.to_path_buf()
+        } else {
+            home.join(OsStr::from_bytes(rest))
+        });
     }
     if value.starts_with(b"~") || value.starts_with(b"%(") || value.starts_with(b":(") {
         return None;
@@ -891,6 +962,8 @@ fn open_repo(dir: &Path, host: &Host) -> Option<gix::Repository> {
         } else {
             gix::open::Permissions::isolated()
         };
+        // Never shell out to a `git` binary to discover installation config.
+        permissions.config.git_binary = false;
         // Git ignores an empty `XDG_CONFIG_HOME` and falls back to `$HOME/.config`. `gix`
         // does the same only when the variable is denied.
         if host.xdg_config_home.as_ref().is_some_and(|v| v.is_empty()) {
@@ -908,6 +981,17 @@ fn outside_sources_are_safe(repo: &gix::Repository, root: &Path, host: &Host) ->
     let config = snapshot.plumbing();
     // `attr.tree` makes Git read attributes from a tree instead of the work tree and index.
     if config.string("attr.tree").is_some() {
+        return false;
+    }
+    // `git replace` can substitute a blob with another of equal size while keeping the
+    // original index OID. Bail whenever any `refs/replace/*` reference exists.
+    let Ok(refs) = repo.references() else {
+        return false;
+    };
+    let Ok(mut replace) = refs.prefixed("refs/replace/") else {
+        return false;
+    };
+    if replace.next().is_some() {
         return false;
     }
     let home = host.home.as_deref();
@@ -1017,16 +1101,42 @@ impl WorktreeBlobs {
     /// work tree, or when no file could be served. Blobs larger than `limit` are never
     /// returned.
     pub fn discover(dir: &Path, limit: u64) -> Option<Self> {
-        Self::discover_with(dir, limit, &Host::current())
+        Self::discover_with_budget(dir, limit, MAX_PACKS, &Host::current())
+    }
+
+    /// [`discover`](Self::discover), opening at most `max_packs` persistent pack descriptors.
+    pub fn discover_with_max_packs(dir: &Path, limit: u64, max_packs: usize) -> Option<Self> {
+        Self::discover_with_budget(dir, limit, max_packs, &Host::current())
     }
 
     /// [`discover`](Self::discover) with the attribute sources outside the work tree taken
     /// from `host` instead of from the process environment.
     #[doc(hidden)]
     pub fn discover_with(dir: &Path, limit: u64, host: &Host) -> Option<Self> {
-        // An empty `HOME` puts the user files at `/` for Git, and in the current directory
-        // for `gix`.
-        if host.env_overrides || host.home.as_ref().is_some_and(|h| h.is_empty()) {
+        Self::discover_with_budget(dir, limit, MAX_PACKS, host)
+    }
+
+    /// Number of persistent pack file descriptors held by this instance.
+    pub fn pack_count(&self) -> usize {
+        self.packs.len()
+    }
+
+    /// True if an unsafe untracked `.gitattributes` has disabled pack reads for this root.
+    pub fn is_disabled(&self) -> bool {
+        self.disabled.load(Ordering::Acquire)
+    }
+
+    fn discover_with_budget(dir: &Path, limit: u64, max_packs: usize, host: &Host) -> Option<Self> {
+        // An empty `HOME` puts the user files at `/` for Git and in the CWD for `gix`.
+        // A relative `XDG_CONFIG_HOME` is honored by Git but ignored by `gix`.
+        if max_packs == 0
+            || host.env_overrides
+            || host.home.as_ref().is_some_and(|h| h.is_empty())
+            || host
+                .xdg_config_home
+                .as_ref()
+                .is_some_and(|x| !x.is_empty() && !Path::new(x).is_absolute())
+        {
             return None;
         }
         let repo = open_repo(dir, host)?;
@@ -1071,7 +1181,7 @@ impl WorktreeBlobs {
         // Their blobs can live in packs that hold no scanned file.
         let attr_oids: Vec<Oid> = attributes.iter().map(|a| a.oid).collect();
         let mut attr_locs = vec![PENDING; attributes.len()];
-        let attr_packs = resolve(objects, &attr_oids, &mut attr_locs)?;
+        let attr_packs = resolve(objects, &attr_oids, &mut attr_locs, max_packs)?;
         bound_lengths(&attr_packs, &mut attr_locs);
         let mut blobs = WorktreeBlobs {
             prefix,
@@ -1128,7 +1238,10 @@ impl WorktreeBlobs {
             return None;
         }
 
-        blobs.packs = resolve(objects, &oids, &mut blobs.table.loc)?;
+        // Release attribute pack descriptors before opening data pack descriptors so
+        // peak open pack FDs never exceed `max_packs`.
+        blobs.packs.clear();
+        blobs.packs = resolve(objects, &oids, &mut blobs.table.loc, max_packs)?;
         drop(oids);
         bound_lengths(&blobs.packs, &mut blobs.table.loc);
         if !blobs.table.loc.iter().any(|&loc| loc != NO_LOC) {
