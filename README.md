@@ -159,12 +159,19 @@ ocloc compare main feature-branch
 - uses: actions/checkout@v4
   with:
     fetch-depth: 0
+- name: Install ocloc
+  env:
+    GH_TOKEN: ${{ github.token }}
+  run: |
+    gh release download -R adhishthite/ocloc \
+      -p '*x86_64-unknown-linux-gnu.tar.gz' -O - \
+      | tar -xz -C /usr/local/bin ocloc
 - name: PR LOC & Churn Gate
   run: |
     ocloc diff --merge-base origin/${{ github.base_ref }} \
       --by-file --format github \
-      --max-code-added 1000 --fail-on-threshold \
-      >> "$GITHUB_STEP_SUMMARY"
+      --max-code-added 800 --fail-on-threshold \
+      | tee -a "$GITHUB_STEP_SUMMARY"
 ```
 
 ### 4. Repository History & Hotspots (`ocloc history` & `ocloc hotspots`)
