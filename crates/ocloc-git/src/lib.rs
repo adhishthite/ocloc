@@ -1,5 +1,7 @@
 #![deny(unsafe_code)]
 //! Read-only Git inventory and physical line churn.
+#[cfg(unix)]
+pub mod blobs;
 pub mod diff;
 pub mod history;
 pub mod hotspots;

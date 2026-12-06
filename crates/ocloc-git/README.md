@@ -10,6 +10,11 @@ Read-only, pure-Rust Git inventory, hunk churn, history, and hotspot engine for 
 - `compute_history(path, &HistoryOptions, &Registry)` — oldest-first first-parent history sampled by interval or point count, memoizing scanned blobs by `(ObjectId, LangId)` before reading cached blob bytes.
 - `compute_hotspots(path, &HotspotOptions, &Registry)` — ranks current `HEAD` files by historical physical churn × current cyclomatic complexity, following active file lineages backward across chained renames while ignoring unrelated deleted predecessors.
 
+- `blobs::WorktreeBlobs::discover(dir, limit)`, `enter_dir(dir, rel)`, and `read(&mut BlobReader, rel, &metadata, max, &mut out)` (Unix only): return the content of a tracked file from its Git pack when one `lstat` proves the file unmodified (the `git status` stat check: size, mtime, ctime, inode, and device, with racily clean entries excluded by mtime and ctime). Used by the `ocloc` scan engine to avoid per-file `open` calls. Returns `None` for anything uncertain, and the caller then reads the file:
+  - The file must have the owner and group of `.git/index` and at least its read permission bits, so it is served only if this process could open it.
+  - Any attribute source that sets `filter`, `ident`, or `working-tree-encoding` disables the instance: tracked and untracked `.gitattributes` (including the scan root), `info/attributes`, every `core.attributesFile` (relative values are checked against the work tree and the current directory), the user file (`$XDG_CONFIG_HOME/git/attributes`, or `$HOME/.config/git/attributes` when `XDG_CONFIG_HOME` is unset or empty), and system files. Flagged, staged, or non-regular tracked `.gitattributes` entries, `attr.tree`, `GIT_ATTR_SOURCE`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, and repositories without full trust disable it too.
+  - Memory: about 50 bytes per tracked file. Delta chains use one flat buffer, and no `BlobReader` buffer keeps more than 64 KiB between reads. Delta-stored blobs and single deltas are capped at 256 KiB, a whole chain at 1 MiB, and attribute blobs at 1 MiB.
+
 ## Semantics
 
 - All paths in reports are repository-relative and serialize lossily to valid UTF-8 in JSON. Worktree reads resolve against the repository root even when invoked from a nested subdirectory.
