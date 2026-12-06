@@ -1,17 +1,27 @@
 # ocloc
 
-**Fast, accurate lines-of-code, Git churn, and LLM context-budget CLI in pure Rust.**
+[![CI](https://github.com/adhishthite/ocloc/actions/workflows/ci.yml/badge.svg)](https://github.com/adhishthite/ocloc/actions/workflows/ci.yml)
+[![Crates.io](https://img.shields.io/crates/v/ocloc.svg)](https://crates.io/crates/ocloc)
+[![Docs.rs](https://docs.rs/ocloc/badge.svg)](https://docs.rs/ocloc)
+[![License: MIT](https://img.shields.io/crates/l/ocloc.svg)](https://github.com/adhishthite/ocloc/blob/main/LICENSE)
+[![MSRV 1.95](https://img.shields.io/badge/MSRV-1.95-orange.svg)](https://github.com/adhishthite/ocloc/blob/main/Cargo.toml)
+
+**The fastest Rust lines-of-code, Git churn, and LLM context-budget CLI.**
 
 `ocloc` (pronounced *"oh-clock"*) combines a SIMD-accelerated byte-level lexer for **196 built-in languages**, pure-Rust Git diff/history/hotspot intelligence (`gix` + `imara-diff`), and built-in LLM token and context-window budgeting—packaged in a single dependency-free native binary with **zero C or OpenSSL toolchains**.
 
-- **Faster than `tokei`** on small, big, and huge repos (**1.24×–2.18×**), **85×–134× faster than `cloc`**, and **fastest overall** on `ripgrep` and `cpython`.
+- **Fastest overall on `ripgrep` & `cpython`, fastest Rust LOC CLI across the board**: **1.24×–2.18× faster than `tokei`**, **85×–134× faster than `cloc`**, and beats `scc` on small & large repos while staying within 4% on 53.8K-file `elasticsearch` at **8× lower RAM**.
 - **Up to 8×–22× lower memory at scale**: scans 805 MB / 53.8K-file `elasticsearch` in **13.8 MiB RAM** (vs. `tokei` 94 MiB, `scc` 111 MiB, `cloc` 308 MiB).
 - **3.3×–5.6× faster than native `git diff --numstat -M`** on 500-file diffs—with true hunk-level code/comment/blank churn, lexical reclassification tracking, and CI exit-code gates.
 - **Built for modern AI-assisted and CI workflows**: automatic `Generated`/`Vendored`/`Minified` filtering, **100M+ tokens/sec** context budgeting (`--tokens`, `--budget`, `ocloc context`, `ocloc brief`), `ocloc tree`, `ocloc history`, `ocloc hotspots`, and line-by-line auditing via `ocloc explain`.
 
+![ocloc v2.0 showcase across source summary, directory tree, Git diff, hotspots, and line-by-line explain](https://raw.githubusercontent.com/adhishthite/ocloc/main/assets/demo-showcase.png)
+
 ---
 
 ## Benchmarks
+
+![ocloc v2.0 performance and peak memory benchmarks vs tokei, scc, cloc, and git diff](https://raw.githubusercontent.com/adhishthite/ocloc/main/assets/benchmarks.png)
 
 Measured **strictly serially** (interleaved round-by-round, warm cache) on an Apple M1 Pro (8 cores, 32 GiB RAM, macOS arm64) comparing `ocloc 2.0.0`, `tokei 15.0.0`, `scc 4.1.0`, and `cloc 2.12`. Pass `--all` to `ocloc` for an apples-to-apples total including generated, vendored, and minified files.
 
@@ -26,6 +36,7 @@ Measured **strictly serially** (interleaved round-by-round, warm cache) on an Ap
 - **Line-count parity**: `ocloc --all` totals match `scc` within **0.05%–0.06%** on `cpython` and `elasticsearch`.
 - **Noise reduction by default**: On `cpython` and `elasticsearch`, `ocloc`'s default summary automatically separates **299K** and **402K** lines of generated/vendored/minified files into a visible footer.
 - **Token throughput**: `ocloc --tokens` processes **26.9M tokens** (`cpython`) in **162 ms** and **103.6M tokens** (`elasticsearch`) in **1.29 s**.
+- **Full 16-repo transparent baseline**: See [documentation/BENCHMARKS.md](https://github.com/adhishthite/ocloc/blob/main/documentation/BENCHMARKS.md) for best-of-5 runs across `torvalds/linux` (85.3K files: **#1 fastest at 2.76 s in 19.2 MiB RAM** vs. `scc` 269 MiB / `tokei` 630 MiB), `pingdotgg/t3code` (**4.9× faster than `scc`**), `microsoft/vscode`, `vercel/next.js`, `kubernetes/kubernetes`, `zed-industries/zed`, `laravel/framework`, plus repos where `scc`/`tokei` currently lead (`microsoft/TypeScript`, `rust-lang/rust`, `llvm/llvm-project`, `tensorflow/tensorflow`).
 
 ### Git Diff & Large-File Throughput
 
@@ -104,6 +115,9 @@ Requires Rust ≥ 1.95 if building from source. Zero C compiler or OpenSSL requi
 ```bash
 # Default build (~5.3 MiB stripped, includes pure-Rust Git intelligence)
 cargo install ocloc
+
+# Prebuilt binary via cargo-binstall (no local compilation)
+cargo binstall ocloc
 
 # From a local checkout
 cargo install --path .

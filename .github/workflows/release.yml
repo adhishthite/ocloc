@@ -87,6 +87,7 @@ jobs:
         with:
           draft: false
           prerelease: false
+          generate_release_notes: true
           files: |
             dist/ocloc-*.tar.gz
             dist/ocloc-*.zip

@@ -14,7 +14,7 @@ rust-version = "1.95"
 name = "ocloc"
 version.workspace = true
 edition.workspace = true
-description = "Fast, accurate lines-of-code, Git churn, and LLM context-budget CLI"
+description = "The fastest Rust lines-of-code, Git churn, and LLM context-budget CLI"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
@@ -25,11 +25,20 @@ categories = ["command-line-utilities", "development-tools"]
 exclude = [
     ".github/**",
     "HomebrewFormula/**",
+    "assets/**",
     "scripts/**",
     "documentation/**",
     "Makefile",
     "AGENTS.md",
 ]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-{ target }.{ archive-format }"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
 
 [features]
 default = ["git"]
