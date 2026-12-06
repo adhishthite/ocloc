@@ -983,6 +983,14 @@ fn outside_sources_are_safe(repo: &gix::Repository, root: &Path, host: &Host) ->
     if config.string("attr.tree").is_some() {
         return false;
     }
+    // `gix` reads only the `files` ref backend, so `refs.prefixed("refs/replace/")` below
+    // sees an empty store on reftable (or any non-files) repositories. Bail conservatively.
+    if config
+        .string("extensions.refStorage")
+        .is_some_and(|v| !v.eq_ignore_ascii_case(b"files"))
+    {
+        return false;
+    }
     // `git replace` can substitute a blob with another of equal size while keeping the
     // original index OID. Bail whenever any `refs/replace/*` reference exists.
     let Ok(refs) = repo.references() else {
@@ -1116,6 +1124,18 @@ impl WorktreeBlobs {
         Self::discover_with_budget(dir, limit, MAX_PACKS, host)
     }
 
+    /// [`discover_with_max_packs`](Self::discover_with_max_packs) with the attribute sources
+    /// outside the work tree taken from `host` instead of from the process environment.
+    #[doc(hidden)]
+    pub fn discover_with_budget_host(
+        dir: &Path,
+        limit: u64,
+        max_packs: usize,
+        host: &Host,
+    ) -> Option<Self> {
+        Self::discover_with_budget(dir, limit, max_packs, host)
+    }
+
     /// Number of persistent pack file descriptors held by this instance.
     pub fn pack_count(&self) -> usize {
         self.packs.len()
@@ -1127,11 +1147,14 @@ impl WorktreeBlobs {
     }
 
     fn discover_with_budget(dir: &Path, limit: u64, max_packs: usize, host: &Host) -> Option<Self> {
-        // An empty `HOME` puts the user files at `/` for Git and in the CWD for `gix`.
-        // A relative `XDG_CONFIG_HOME` is honored by Git but ignored by `gix`.
+        // An empty or relative `HOME` or relative `XDG_CONFIG_HOME` resolves against a
+        // working directory that can differ between Git (work-tree top) and `gix` (CWD).
         if max_packs == 0
             || host.env_overrides
-            || host.home.as_ref().is_some_and(|h| h.is_empty())
+            || host
+                .home
+                .as_ref()
+                .is_some_and(|h| h.is_empty() || !Path::new(h).is_absolute())
             || host
                 .xdg_config_home
                 .as_ref()

@@ -39,7 +39,8 @@ const WHOLE_MAX: u64 = 1024 * 1024;
 const SHRINK_ABOVE: usize = 256 * 1024;
 /// Version-control metadata directories that are never walked.
 const VCS_DIRS: [&str; 4] = [".git", ".hg", ".svn", ".jj"];
-/// Descriptors kept free for the process itself: standard streams, an output file, Git packs.
+/// Descriptors kept free for the process itself: standard streams, an output file, and
+/// inherited descriptors (persistent Git pack handles are budgeted separately).
 const RESERVED_FDS: u64 = 32;
 
 /// Which descriptor-hungry shortcuts a scan may use. A plain walk keeps one descriptor per

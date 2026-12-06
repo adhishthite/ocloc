@@ -7,7 +7,7 @@ The format is based on Keep a Changelog and adheres to Semantic Versioning.
 ## [Unreleased]
 
 ### Added
-- `ocloc_git::blobs` (Unix): a stat-validated reader that serves unmodified tracked files from Git packs (`WorktreeBlobs`, `BlobReader`). It is read-only, uses no `git` subprocess, and falls back to normal disk reads whenever content parity cannot be established from the index, pack, and active attribute/config sources (racy entries, filters, line-ending conversion, `refs/replace/*`, untrusted repositories, or low descriptor limits; an already-deleted untracked `.gitattributes` from an earlier checkout is not detectable after the fact).
+- `ocloc_git::blobs` (Unix): a stat-validated reader that serves unmodified tracked files from Git packs (`WorktreeBlobs::discover`, `discover_with_max_packs`, `pack_count`, `is_disabled`, `BlobReader`). It is read-only, uses no `git` subprocess, and falls back to normal disk reads whenever content parity cannot be established from the index, pack, and active attribute/config sources (racy entries, filters, line-ending conversion, `refs/replace/*`, non-`files` ref backends such as reftable, untrusted repositories, or low descriptor limits; an already-deleted untracked `.gitattributes` from an earlier checkout is not detectable after the fact).
 - `OCLOC_GIT_OBJECTS=0|1` and `ScanConfig::git_objects`: choose between pack reads and plain file reads. The default is on for macOS and off elsewhere.
 - Tests for wide directories, overlapping scan roots, symlink following, user-defined language registries, low descriptor limits, and pack reads versus disk reads.
 

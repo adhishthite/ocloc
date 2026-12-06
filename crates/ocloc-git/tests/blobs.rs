@@ -766,13 +766,27 @@ fn tilde_double_slash_attributes_file_is_vetted() {
 }
 
 #[test]
-fn relative_xdg_config_home_disables_reads() {
+fn relative_home_and_xdg_config_home_disable_reads() {
     let d = packed_repo(&["a.rs"]);
-    let host = Host {
+    let rel_xdg = Host {
         xdg_config_home: Some("relative-xdg".into()),
         ..Host::isolated()
     };
-    assert!(WorktreeBlobs::discover_with(d.path(), LIMIT, &host).is_none());
+    assert!(WorktreeBlobs::discover_with(d.path(), LIMIT, &rel_xdg).is_none());
+    let rel_home = Host {
+        home: Some("relative-home".into()),
+        ..Host::isolated()
+    };
+    assert!(WorktreeBlobs::discover_with(d.path(), LIMIT, &rel_home).is_none());
+}
+
+#[test]
+fn non_files_ref_storage_disables_reads() {
+    let d = packed_repo(&["a.rs"]);
+    let p = d.path();
+    assert_served(&discover(p), p, "a.rs");
+    git(p, &["config", "extensions.refStorage", "reftable"]);
+    assert!(try_discover(p).is_none());
 }
 
 #[test]
@@ -785,25 +799,20 @@ fn replace_refs_disable_reads() {
     pack(p);
     assert_served(&discover(p), p, "a.txt");
 
-    let a_oid = String::from_utf8(
-        Command::new("git")
-            .args(["rev-parse", "HEAD:a.txt"])
+    let rev_parse = |spec: &str| {
+        let out = Command::new("git")
+            .args(["rev-parse", spec])
             .current_dir(p)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap();
-    let b_oid = String::from_utf8(
-        Command::new("git")
-            .args(["rev-parse", "HEAD:b.txt"])
-            .current_dir(p)
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap();
-    git(p, &["replace", a_oid.trim(), b_oid.trim()]);
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let a_oid = rev_parse("HEAD:a.txt");
+    let b_oid = rev_parse("HEAD:b.txt");
+    git(p, &["replace", &a_oid, &b_oid]);
     assert!(try_discover(p).is_none());
 }
 
@@ -822,8 +831,12 @@ fn max_packs_caps_opened_pack_descriptors() {
     }
     git(p, &["update-index", "--refresh"]);
 
-    assert!(WorktreeBlobs::discover_with_max_packs(p, LIMIT, 0).is_none());
-    if let Some(blobs) = WorktreeBlobs::discover_with_max_packs(p, LIMIT, 1) {
-        assert!(blobs.pack_count() <= 1);
-    }
+    let host = Host::isolated();
+    assert!(WorktreeBlobs::discover_with_budget_host(p, LIMIT, 0, &host).is_none());
+    let capped = WorktreeBlobs::discover_with_budget_host(p, LIMIT, 1, &host)
+        .expect("should serve at least one pack under isolated host");
+    assert_eq!(capped.pack_count(), 1);
+    let full = WorktreeBlobs::discover_with_budget_host(p, LIMIT, 8, &host)
+        .expect("should serve both packs under isolated host");
+    assert_eq!(full.pack_count(), 2);
 }
