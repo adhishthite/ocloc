@@ -6,6 +6,22 @@ The format is based on Keep a Changelog and adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+- `ocloc_git::blobs` (Unix): a stat-validated reader that serves unmodified tracked files from Git packs (`WorktreeBlobs`, `BlobReader`). It is read-only, uses no `git` subprocess, and never returns bytes it cannot prove equal to the work tree file (racy entries, filters, line-ending conversion, and untrusted repositories fall back to a normal read).
+- `OCLOC_GIT_OBJECTS=0|1` and `ScanConfig::git_objects`: choose between pack reads and plain file reads. The default is on for macOS and off elsewhere.
+- Tests for wide directories, overlapping scan roots, symlink following, user-defined language registries, low descriptor limits, and pack reads versus disk reads.
+
+### Changed
+- Scans of Git work trees on macOS read unmodified tracked files from packs. JSON output is identical to plain reads. On a 14k-file packed tree, `-j 8` time fell from 232 ms to 126 ms (macOS APFS, Apple Silicon). Linux was not measured for this change.
+- Bounded inline work stealing: once about 16 files per worker are queued, the thread that lists a directory scans further files itself, so a wide directory no longer queues every path.
+- On Unix, a worker opens consecutive files of one directory with `openat` on a cached directory descriptor. The scan reads `RLIMIT_NOFILE` and turns off inline scanning and cached descriptors when the limit is too low for the thread count.
+- `ocloc-core` fast paths: allocation-free path probe, content detection for both unresolved cases (unknown extension and no extension), per-directory class flags, and a single minification test inside the scan pass. Class results are identical to the previous release (including files that start with a byte-order mark).
+- `Registry` is now `Clone` (the user overlay is shared through `Arc`).
+- Worker read buffers are shrunk back to 64 KiB after any large read, including failed reads.
+
+### Fixed
+- Overlapping scan roots (for example `ocloc /repo /repo/a`) now resolve each file against the deepest root that contains it, so a file cannot be read through a parent root before that root has checked the directory for an untracked `.gitattributes` filter.
+
 ## [2.0.0] - 2026-12-06
 
 ### Added

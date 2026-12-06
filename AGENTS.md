@@ -5,7 +5,7 @@
 `ocloc` v2 is a 3-crate pure-Rust Cargo workspace (Rust edition 2024, MSRV **1.95**):
 
 - `crates/ocloc-core/` — Pure language registry (`languages.toml` + `build.rs` PHF codegen), detection/classification, and 3-tier SIMD/streaming scanner (`#![deny(unsafe_code)]` everywhere except `src/scanner/simd.rs`). Zero filesystem, Git, or CLI dependencies.
-- `crates/ocloc-git/` — Pure-Rust Git engine (`gix` + `imara-diff` + `rayon`, `#![deny(unsafe_code)]`): read-only `diff`, `snapshot`/`compare`, OID-memoized `history`, and active-lineage `hotspots`. Optional via the default-on `git` Cargo feature.
+- `crates/ocloc-git/` — Pure-Rust Git engine (`gix` + `imara-diff` + `rayon`, `#![deny(unsafe_code)]`): read-only `diff`, `snapshot`/`compare`, OID-memoized `history`, and active-lineage `hotspots`, plus `blobs.rs` (Unix only): a stat-validated reader that serves unmodified tracked files from Git packs, used by the scan engine. Optional via the default-on `git` Cargo feature.
 - `src/` — Root `ocloc` CLI & scan engine:
   - `src/engine/` — Parallel walker (`scan.rs`), `tree.rs`, `context.rs`, `brief.rs`, `explain.rs`, and CI `policy.rs`.
   - `src/format/` — Deterministic formatters (`table`, `json`, `ndjson`, `csv`, `markdown`, `github`, `html`).
@@ -34,6 +34,9 @@
 
 - Edition: Rust 2024; `rustfmt` defaults; 4-space indentation.
 - Keep `ocloc-core` pure (no filesystem/Git/CLI deps) and `ocloc-git` 100% read-only (never write to `.git/objects` and never shell out to `git`).
+- In `src/engine/scan.rs`, `WorktreeBlobs::enter_dir` must run for a directory before any `blobs.read` for a file in it or below it. `ignore` guarantees this order (directory callback, then listing, then file work). Do not scan files before their directory callback. Each file resolves to the deepest scan root that contains it.
+- Parallel scans must keep working under a low `RLIMIT_NOFILE`: size inline scanning and cached directory descriptors from the limit (`FdPlan`), never from the thread count alone.
+- Parity rule: `OCLOC_GIT_OBJECTS=0` and `=1`, any `-j`, and the previous release must produce identical JSON (except `elapsed_seconds`). The `git_objects` tests in `tests/engine.rs` need the `git` binary on `PATH`.
 - No `unsafe` anywhere outside `crates/ocloc-core/src/scanner/simd.rs`, and any SIMD kernel change must keep differential tests against the scalar reference passing for all built-in languages.
 - Prefer direct, simple, zero-allocation hot-path code over speculative abstractions.
 - Exit codes are part of the CLI contract: `0` = ok, `1` = runtime/usage error, `2` = diff policy violation.

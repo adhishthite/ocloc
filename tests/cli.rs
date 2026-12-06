@@ -458,3 +458,36 @@ mod git_cmds {
         assert!(langs.contains(&"JavaScript"), "{langs:?}");
     }
 }
+
+/// A scan must not fail files that a plain walk reads when the process has few descriptors.
+#[cfg(unix)]
+#[test]
+fn scan_survives_a_low_descriptor_limit() {
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..300 {
+        write(d.path(), &format!("wide/f{i}.rs"), RUST);
+        write(d.path(), &format!("deep/{}/f.rs", "d/".repeat(i % 7)), RUST);
+    }
+    let scan = |limit: Option<u32>| {
+        let script = match limit {
+            Some(n) => format!("ulimit -n {n} && exec \"$0\" \"$@\""),
+            None => "exec \"$0\" \"$@\"".to_string(),
+        };
+        let out = Command::new("sh")
+            .args(["-c", &script, env!("CARGO_BIN_EXE_ocloc")])
+            .args(["--json", "--stats", "-j", "8", "."])
+            .current_dir(d.path())
+            .env("XDG_CONFIG_HOME", d.path().join(".no-user-config"))
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        let mut v = json(&out);
+        assert_eq!(v["stats"]["files_errored"], 0, "limit {limit:?}");
+        v["stats"]["elapsed_seconds"] = Value::Null;
+        v
+    };
+    let free = scan(None);
+    for limit in [16, 24, 40, 64] {
+        assert_eq!(scan(Some(limit)), free, "ulimit -n {limit}");
+    }
+}

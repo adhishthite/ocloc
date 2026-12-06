@@ -251,6 +251,7 @@ impl Env {
             collect_files: false,
             sort: d.sort.unwrap_or_default(),
             verbose: self.global.verbose,
+            git_objects: None,
         })
     }
 

@@ -294,6 +294,7 @@ block_comments = [["/*", "*/"]]
 
 - **Generated, vendored, and minified files** (`Cargo.lock`, `package-lock.json`, `vendor/`, `node_modules/`, `*.pb.go`, `@generated` header comments, minified bundles) are excluded from headline totals and summarized in a footer. Pass `--all` to include them.
 - **Python & Elixir docstrings**: statement-position docstrings count as `comment` (and are also tracked in the `doc` sub-count). Assigned triple-quoted strings always count as `code`, and `#` inside triple-quoted strings is never a comment. Pass `--docstrings=code` to count docstrings as code.
+- **Git-object reads (macOS)**: in a Git work tree, files that `git status` would call unmodified are read from Git packs instead of being opened, because `open` dominates scan time on macOS. The bytes are identical, so every count is identical. Set `OCLOC_GIT_OBJECTS=0` to turn this off, or `OCLOC_GIT_OBJECTS=1` to turn it on for other Unix systems. See the [architecture guide](https://github.com/adhishthite/ocloc/blob/main/documentation/ARCHITECTURE.md) for the exact rules.
 - **Deterministic output**: tables omit timestamps and timings unless `--stats` is passed, so outputs are diffable and cache-friendly.
 
 ---

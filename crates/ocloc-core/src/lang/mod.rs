@@ -6,6 +6,7 @@ pub(crate) mod spec;
 pub(crate) mod syntax;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::{CoreError, LangId};
 use syntax::{Embedded, Syntax};
@@ -70,8 +71,11 @@ use generated::{EXTENSIONS, FILENAMES, INTERPRETERS, LANGS, NAMES, SYNTAX};
 pub(crate) use generated::{N_BUILTIN, is_compound_tail};
 
 /// Language registry (static built-in + optional user TOML overlay).
+///
+/// Cloning is cheap: the user overlay is shared.
+#[derive(Clone)]
 pub struct Registry {
-    user: Option<Box<UserLayer>>,
+    user: Option<Arc<UserLayer>>,
 }
 
 struct UserLang {
@@ -146,7 +150,7 @@ impl Registry {
             });
         }
         Ok(Self {
-            user: Some(Box::new(layer)),
+            user: Some(Arc::new(layer)),
         })
     }
 
