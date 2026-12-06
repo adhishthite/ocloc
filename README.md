@@ -15,7 +15,7 @@ brew tap adhishthite/ocloc && brew install ocloc   # macOS
 
 - **How big is this repo?** Faster than `scc` and `tokei` in **35 of 35** real-world benchmark runs across Linux x86_64 and macOS arm64 — scanning `torvalds/linux` (85.3K files) in **235.8 ms / 13.3 MiB RAM** on Linux 8-vCPU (**19.4× less RAM than `scc`**) and **698 ms / 27.1 MiB** on Apple M1 Pro (**22.9× less RAM than `tokei`**). Automatically separates `Generated`, `Vendored`, and `Minified` noise into a visible footer.
 - **How big is this PR, and should CI gate it?** Pure-Rust read-only Git engine (`gix` + `imara-diff`) runs **3.3×–5.6× faster than `git diff --numstat -M`** on 500-file diffs, tracks physical churn vs. code/comment reclassifications, detects edited renames, and exits with code `2` on threshold violations (`--max-code-added`, `--min-test-ratio`, `--format github`).
-- **Will it fit in my model's context window?** Single-pass `--tokens` estimator runs at **100M+ tokens/sec** (opt-in exact OpenAI `o200k`/`cl100k` BPE via `--features tokens-exact`), alongside `ocloc tree`, `ocloc context` budget packing, `ocloc brief`, `ocloc history`, `ocloc hotspots`, and line-by-line auditing via `ocloc explain`.
+- **Will it fit in my model's context window?** Single-pass `--tokens` estimator runs at **80M–166M tokens/sec** (`elasticsearch` to `cpython`) (opt-in exact OpenAI `o200k`/`cl100k` BPE via `--features tokens-exact`), alongside `ocloc tree`, `ocloc context` budget packing, `ocloc brief`, `ocloc history`, `ocloc hotspots`, and line-by-line auditing via `ocloc explain`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/adhishthite/ocloc/main/assets/demo-showcase-dark.png">
@@ -36,7 +36,7 @@ brew tap adhishthite/ocloc && brew install ocloc   # macOS
 Measured **strictly serially** (5 interleaved rotated warm-cache rounds on fresh `--depth 1` clones, Peak RSS via `/usr/bin/time`) comparing `ocloc 2.1.0`, `scc 4.1.0`, and `tokei 15.0.0` across **Linux x86_64 (8-vCPU & 2-vCPU CI runners, XFS)** and **macOS arm64 (Apple M1 Pro, APFS)**.
 
 - **Linux x86_64 (8-vCPU, 16 / 16 sweep)**: median **3.23× faster & 6.8× less RAM than `scc`**, **4.35× faster & 3.8× less RAM than `tokei`**.
-- **Linux x86_64 (2-vCPU CI, 8 / 8 sweep)**: median **3.00× faster & 10.9× less RAM than `scc`**, **3.74× faster & 4.7× less RAM than `tokei`**, with **Peak RSS ≤ 8.9 MiB** on every repository.
+- **Linux x86_64 (2-vCPU CI, 8 / 8 sweep)**: median **3.00× faster & 10.9× less RAM than `scc`**, **3.74× faster & 4.7× less RAM than `tokei`**, with **Peak RSS ≤ 8.9 MiB** across all 8 CI repositories.
 - **macOS arm64 (Apple M1 Pro, 11 / 11 sweep)**: **1.30×–6.75× faster than `scc`**, **1.19×–5.71× faster than `tokei`**, up to **22.9× less RAM**.
 
 ### Real-World Repositories (5-Round Medians)

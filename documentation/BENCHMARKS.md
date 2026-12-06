@@ -2,7 +2,7 @@
 
 Full head-to-head benchmarks of **`ocloc`** against **`scc 4.1.0`**, **`tokei 15.0.0`**, and **`cloc 2.12`** across **35 real-world repository runs** on **Linux x86_64 (8-vCPU and 2-vCPU CI runners)** and **macOS arm64 (Apple M1 Pro)**.
 
-**Headline result:** `ocloc` wins **35 / 35** repositories on wall-clock speed while using **up to 19×–23× less peak memory** at scale (**≤ 8.9 MiB** on every 2-vCPU CI run).
+**Headline result:** `ocloc` wins all **35 real-world repository runs across 16 repositories** on wall-clock speed while using **up to 19×–23× less peak memory** at scale (**≤ 8.9 MiB** across all 8 CI runs).
 
 ## Environment & Methodology
 
@@ -18,7 +18,7 @@ Full head-to-head benchmarks of **`ocloc`** against **`scc 4.1.0`**, **`tokei 15
 
 **Median across all 16 repos:** **3.23× faster & 6.8× less RAM than `scc`** · **4.35× faster & 3.8× less RAM than `tokei`** *(16 / 16 sweep)*
 
-*Recorded on fresh `--depth 1` clones, 5 interleaved rotated warm-cache rounds per repo on the same VM.*
+*Recorded on fresh `--depth 1` clones, 5 interleaved rotated warm-cache rounds on the same VM per repo (repos 12–13 on 2.5 GHz VMs).*
 
 | # | Repository | `ocloc` min / med *(RSS)* | `scc 4.1.0` med *(RSS)* | `tokei 15.0.0` med *(RSS)* | vs `scc` *(Speed · RAM)* | vs `tokei` *(Speed · RAM)* |
 |---:|---|---|---|---|---|---|
@@ -43,13 +43,13 @@ Full head-to-head benchmarks of **`ocloc`** against **`scc 4.1.0`**, **`tokei 15
 
 ## 2. Linux x86_64 (2-vCPU / 4 GiB CI Runners) — 8-Repository Suite
 
-**Median across all 8 repos:** **3.00× faster & 10.9× less RAM than `scc`** · **3.74× faster & 4.7× less RAM than `tokei`** *(8 / 8 sweep · Peak RSS ≤ 8.9 MiB everywhere)*
+**Median across all 8 repos:** **3.00× faster & 10.9× less RAM than `scc`** · **3.74× faster & 4.7× less RAM than `tokei`** *(8 / 8 sweep · Peak RSS ≤ 8.9 MiB across all 8 CI runs)*
 
 *GitHub Actions–sized 2-vCPU / 4 GiB VMs, 5 interleaved rotated warm-cache rounds per repo.*
 
 | Repository | `ocloc` min / med *(RSS)* | `scc 4.1.0` med *(RSS)* | `tokei 15.0.0` med *(RSS)* | vs `scc` *(Speed · RAM)* | vs `tokei` *(Speed · RAM)* |
 |---|---|---|---|---|---|
-| **`BurntSushi/ripgrep`** | **7.2 / 7.8 ms** *(6.8 MiB)* | 20.4 ms *(19.5 MiB)* | 16.1 ms *(6.5 MiB)* | **2.62×** · **2.9× less RAM** | **2.06×** · ~equal RAM |
+| **`BurntSushi/ripgrep`** | **7.2 / 7.8 ms** *(6.8 MiB)* | 20.4 ms *(19.5 MiB)* | 16.1 ms *(6.5 MiB)* | **2.62×** · **2.9× less RAM** | **2.06×** · +0.3 MiB |
 | **`astral-sh/ruff`** | **114.8 / 118.4 ms** *(7.6 MiB)* | 261.9 ms *(48.6 MiB)* | 384.9 ms *(25.4 MiB)* | **2.21×** · **6.4× less RAM** | **3.25×** · **3.3× less RAM** |
 | **`pingdotgg/t3code`** | **163.9 / 172.3 ms** *(7.6 MiB)* | 1.493 s *(82.6 MiB)* | 860.8 ms *(23.7 MiB)* | **8.67×** · **10.9× less RAM** | **5.00×** · **3.1× less RAM** |
 | **`microsoft/vscode`** | **345.4 / 391.1 ms** *(8.3 MiB)* | 1.094 s *(66.2 MiB)* | 3.864 s *(32.0 MiB)* | **2.80×** · **8.0× less RAM** | **9.88×** · **3.8× less RAM** |
@@ -71,7 +71,7 @@ Full head-to-head benchmarks of **`ocloc`** against **`scc 4.1.0`**, **`tokei 15
 | 1 | **`BurntSushi/ripgrep`** | `3e85c6c148` | 178 | **13.1 / 13.5 ms** *(10.2 MiB)* | 17.6 ms *(25.6 MiB)* | 16.0 ms *(7.5 MiB)* | **1.30×** · **2.5× less RAM** | **1.19×** · +2.7 MiB |
 | 2 | **`laravel/framework`** | `3d734d9102` | 3,324 | **31.4 / 32.0 ms** *(12.1 MiB)* | 60.1 ms *(41.3 MiB)* | 85.2 ms *(10.5 MiB)* | **1.88×** · **3.4× less RAM** | **2.66×** · +1.6 MiB |
 | 3 | **`zed-industries/zed`** | `344bcda06a` | 3,866 | **50.3 / 51.2 ms** *(15.7 MiB)* | 91.4 ms *(47.6 MiB)* | 124.9 ms *(22.4 MiB)* | **1.79×** · **3.0× less RAM** | **2.44×** · **1.4× less RAM** |
-| 4 | **`python/cpython`** | `c76d734c1d` | 5,281 | **66.0 / 66.7 ms** *(22.3 MiB)* | 105.7 ms *(53.4 MiB)* | 178.1 ms *(21.3 MiB)* | **1.58×** · **2.4× less RAM** | **2.67×** · ~equal RAM |
+| 4 | **`python/cpython`** | `c76d734c1d` | 5,281 | **66.0 / 66.7 ms** *(22.3 MiB)* | 105.7 ms *(53.4 MiB)* | 178.1 ms *(21.3 MiB)* | **1.58×** · **2.4× less RAM** | **2.67×** · +1.0 MiB |
 | 5 | **`astral-sh/ruff`** | `15c0c8fb2a` | 6,800 | **71.0 / 71.8 ms** *(15.5 MiB)* | 120.7 ms *(67.5 MiB)* | 169.4 ms *(56.5 MiB)* | **1.68×** · **4.4× less RAM** | **2.36×** · **3.6× less RAM** |
 | 6 | **`pingdotgg/t3code`** | `840467d1e6` | 9,799 | **92.6 / 94.8 ms** *(19.0 MiB)* | 639.6 ms *(105.8 MiB)* | 275.7 ms *(42.6 MiB)* | **6.75×** · **5.6× less RAM** | **2.91×** · **2.2× less RAM** |
 | 7 | **`tensorflow/tensorflow`** | `8c654095` | 27,504 | **281 / 285 ms** *(20.3 MiB)* | 540 ms *(83.7 MiB)* | 613 ms *(36.0 MiB)* | **1.89×** · **4.1× less RAM** | **2.15×** · **1.8× less RAM** |
@@ -94,7 +94,7 @@ Full head-to-head benchmarks of **`ocloc`** against **`scc 4.1.0`**, **`tokei 15
 | 50 MB single-line minified JS | **45.8 ms** *(**3.77 MiB**)* | 64 KiB `StreamingScanner` (O(1) RAM) |
 | Token estimation (`cpython`, 26.9M tokens) | **162 ms** *(~166M tok/s)* | Single-pass estimator |
 | Token estimation (`elasticsearch`, 103.6M tokens) | **1.29 s** *(~80M tok/s)* | Single-pass estimator |
-| `cloc 2.12` reference (`ripgrep` / `cpython` / `elasticsearch`) | **13.5 ms** / **66.7 ms** / **166 ms (Linux)** | `cloc 2.12`: 1.50 s / 10.6 s / 110.9 s (**110×–668× faster**) |
+| `cloc 2.12` reference (`ripgrep` / `cpython` on Apple M1 Pro; `elasticsearch` with `cloc` on M1 Pro vs `ocloc` on Linux 8-vCPU) | **13.5 ms** / **66.7 ms** / **166 ms (Linux)** | `cloc 2.12`: 1.50 s / 10.6 s / 110.9 s (**110×–668× faster**) |
 
 ---
 
