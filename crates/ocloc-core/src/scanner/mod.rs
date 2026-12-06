@@ -318,17 +318,16 @@ fn region_end(end: RegionEnd, buf: &[u8], p: usize, fin: bool) -> (usize, bool) 
 
 // ---- whole-buffer scanning -----------------------------------------------------------------
 
-fn finish_report(
+fn finish_report_minified(
     reg: &Registry,
     lang: LangId,
     out: &Out,
     complexity: u32,
     bytes: u64,
     tokens: u64,
-    minify: MinifyStats,
+    is_minified: bool,
 ) -> FileReport {
     let cat = reg.category(lang);
-    let is_minified = minify_applies(cat) && minify.is_minified(bytes);
     FileReport {
         lang,
         class: if is_minified {
@@ -344,6 +343,20 @@ fn finish_report(
         is_binary: false,
         is_minified,
     }
+}
+
+fn finish_report(
+    reg: &Registry,
+    lang: LangId,
+    out: &Out,
+    complexity: u32,
+    bytes: u64,
+    tokens: u64,
+    minify: MinifyStats,
+) -> FileReport {
+    let cat = reg.category(lang);
+    let is_minified = minify_applies(cat) && minify.is_minified(bytes);
+    finish_report_minified(reg, lang, out, complexity, bytes, tokens, is_minified)
 }
 
 fn binary_report(lang: LangId, bytes: u64) -> FileReport {
@@ -367,6 +380,28 @@ pub(crate) fn scan(
     opts: &ScanOptions,
     want_lines: bool,
 ) -> (FileReport, Vec<LineClass>) {
+    scan_inner(reg, lang, data, opts, want_lines, true, true)
+}
+
+pub(crate) fn scan_text(
+    reg: &Registry,
+    lang: LangId,
+    data: &[u8],
+    opts: &ScanOptions,
+    check_minify: bool,
+) -> FileReport {
+    scan_inner(reg, lang, data, opts, false, false, check_minify).0
+}
+
+fn scan_inner(
+    reg: &Registry,
+    lang: LangId,
+    data: &[u8],
+    opts: &ScanOptions,
+    want_lines: bool,
+    check_binary: bool,
+    check_minify: bool,
+) -> (FileReport, Vec<LineClass>) {
     let bytes = data.len() as u64;
     if let Some(be) = utf16_bom(data) {
         let mut dec = Utf16 {
@@ -377,24 +412,30 @@ pub(crate) fn scan(
         let mut text = Vec::with_capacity(data.len());
         dec.decode(&data[2..], &mut text);
         dec.finish(&mut text);
-        let (mut report, lines) = scan(reg, lang, &text, opts, want_lines);
+        let (mut report, lines) =
+            scan_inner(reg, lang, &text, opts, want_lines, true, check_minify);
         report.bytes = bytes;
         return (report, lines);
     }
-    if is_binary(data) {
+    if check_binary && is_binary(data) {
         return (binary_report(lang, bytes), Vec::new());
     }
     let body = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
     let mut lx = Lexer::new(reg, lang, *opts, want_lines);
+    lx.parent.enable_outer_template_matcher(body);
     lx.run(body, 0, body.len(), true);
+    let emits_physical_lines = lx.parent.emits_physical_lines();
     let (mut out, complexity) = lx.finish(body.last().is_some_and(|&b| b != b'\n'));
     let tokens = if opts.compute_tokens {
         tokens::estimate_tokens(body)
     } else {
         0
     };
-    let minify = MinifyStats::of(&body[..body.len().min(MinifyStats::WINDOW)]);
-    let report = finish_report(reg, lang, &out, complexity, bytes, tokens, minify);
+    let known_lines = emits_physical_lines.then_some(out.counts.lines() as usize);
+    let is_minified = check_minify
+        && minify_applies(reg.category(lang))
+        && MinifyStats::is_minified_with_lines(body, bytes, known_lines);
+    let report = finish_report_minified(reg, lang, &out, complexity, bytes, tokens, is_minified);
     (report, out.lines.take().unwrap_or_default())
 }
 

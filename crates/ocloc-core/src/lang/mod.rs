@@ -55,8 +55,8 @@ pub struct LangDef {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ExtHit {
     One(u16),
-    /// Candidates in priority order; the first is the default.
-    Ambiguous(&'static [u16]),
+    /// Candidates in priority order (first is the default) plus the canonical extension key.
+    Ambiguous(&'static [u16], &'static str),
 }
 
 mod generated {
@@ -65,9 +65,9 @@ mod generated {
     include!(concat!(env!("OUT_DIR"), "/languages.rs"));
 }
 
-pub(crate) use generated::N_BUILTIN;
 pub use generated::langs;
 use generated::{EXTENSIONS, FILENAMES, INTERPRETERS, LANGS, NAMES, SYNTAX};
+pub(crate) use generated::{N_BUILTIN, is_compound_tail};
 
 /// Language registry (static built-in + optional user TOML overlay).
 pub struct Registry {
@@ -231,6 +231,10 @@ impl Registry {
 
     // Lookups take already-lowercased keys.
 
+    pub(crate) fn has_user_layer(&self) -> bool {
+        self.user.is_some()
+    }
+
     pub(crate) fn lookup_name(&self, key: &str) -> Option<LangId> {
         if let Some(u) = &self.user
             && let Some(&id) = u.names.get(key)
@@ -305,6 +309,7 @@ fn syntax_from_spec(spec: &spec::LanguageSpec) -> Syntax {
         spec.quirk_bits(),
         embedded,
         spec.category == "programming",
+        false,
     )
 }
 
@@ -348,7 +353,9 @@ mod tests {
             for ext in def.extensions {
                 match reg.lookup_ext(ext) {
                     Some(ExtHit::One(i)) => assert_eq!(i, id.0, "extension .{ext} of {name}"),
-                    Some(ExtHit::Ambiguous(c)) => assert!(c.contains(&id.0), ".{ext} of {name}"),
+                    Some(ExtHit::Ambiguous(c, _)) => {
+                        assert!(c.contains(&id.0), ".{ext} of {name}")
+                    }
                     None => panic!(".{ext} of {name} not mapped"),
                 }
             }

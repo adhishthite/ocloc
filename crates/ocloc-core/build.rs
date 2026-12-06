@@ -220,7 +220,7 @@ fn generate(file: &LanguagesFile, c: &Checked) -> String {
             .collect();
         writeln!(
             o,
-            "    Syntax::build({}, &[{}], {}, {}, {}, {}, {}, {}, {}, {:#x}, Embedded::{}, {}),",
+            "    Syntax::build({}, &[{}], {}, {}, {}, {}, {}, {}, {}, {:#x}, Embedded::{}, {}, true),",
             marker_slice(&l.line_comments),
             blocks.join(", "),
             marker_slice(&l.doc_line_comments),
@@ -240,13 +240,25 @@ fn generate(file: &LanguagesFile, c: &Checked) -> String {
 
     let mut ext = phf_codegen::Map::new();
     let mut values: HashMap<&str, String> = HashMap::new();
+    let mut compound_tails: Vec<&str> = Vec::new();
     for (e, id) in &c.ext {
         values.insert(e, format!("ExtHit::One({id})"));
+        if let Some((_, tail)) = e.rsplit_once('.') {
+            compound_tails.push(tail);
+        }
     }
     for (e, ids) in &c.ambiguous {
         let ids: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
-        values.insert(e, format!("ExtHit::Ambiguous(&[{}])", ids.join(", ")));
+        values.insert(
+            e,
+            format!("ExtHit::Ambiguous(&[{}], {e:?})", ids.join(", ")),
+        );
+        if let Some((_, tail)) = e.rsplit_once('.') {
+            compound_tails.push(tail);
+        }
     }
+    compound_tails.sort_unstable();
+    compound_tails.dedup();
     let mut keys: Vec<&&str> = values.keys().collect();
     keys.sort();
     for k in keys {
@@ -258,6 +270,17 @@ fn generate(file: &LanguagesFile, c: &Checked) -> String {
         ext.build()
     )
     .unwrap();
+    if compound_tails.is_empty() {
+        o.push_str("pub fn is_compound_tail(_ext: &str) -> bool { false }\n\n");
+    } else {
+        let pats: Vec<String> = compound_tails.iter().map(|t| format!("{t:?}")).collect();
+        writeln!(
+            o,
+            "#[inline]\npub fn is_compound_tail(ext: &str) -> bool {{\n    matches!(ext, {})\n}}\n",
+            pats.join(" | ")
+        )
+        .unwrap();
+    }
 
     for (static_name, map) in [
         ("FILENAMES", &c.filenames),

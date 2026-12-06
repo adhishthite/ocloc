@@ -26,6 +26,12 @@ pub const Q_COMMENT_AT_LINE_START: u32 = 1 << 13;
 /// comment may start, and tier 1 only ever looks at the first token of a line).
 const LINE_TIER_QUIRKS: u32 = Q_HASH_NEEDS_SPACE | Q_COMMENT_AT_LINE_START | Q_CHAR_LITERALS;
 
+pub(crate) const OPEN_LINE: u8 = 1;
+pub(crate) const OPEN_BLOCK: u8 = 2;
+pub(crate) const OPEN_QUOTE: u8 = 4;
+pub(crate) const OPEN_RAW: u8 = 8;
+pub(crate) const OPEN_TRIPLE: u8 = 16;
+
 pub const MAX_MARKER: usize = 15;
 
 /// A short comment marker stored inline (no heap, no lifetimes).
@@ -56,13 +62,33 @@ impl Marker {
     }
 
     #[inline]
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes[..self.len as usize]
-    }
-
-    #[inline]
     pub fn len(&self) -> usize {
         self.len as usize
+    }
+
+    #[inline(always)]
+    pub fn first(&self) -> u8 {
+        self.bytes[0]
+    }
+
+    #[inline(always)]
+    pub fn last_byte(&self) -> u8 {
+        self.bytes[self.len.saturating_sub(1) as usize]
+    }
+
+    /// Inline prefix match avoiding dynamic `memcmp` calls for common 1–3 byte comment markers.
+    #[inline(always)]
+    pub fn matches(&self, w: &[u8]) -> bool {
+        let n = self.len as usize;
+        if w.len() < n {
+            return false;
+        }
+        match n {
+            1 => w[0] == self.bytes[0],
+            2 => w[0] == self.bytes[0] && w[1] == self.bytes[1],
+            3 => w[0] == self.bytes[0] && w[1] == self.bytes[1] && w[2] == self.bytes[2],
+            _ => w[..n] == self.bytes[..n],
+        }
     }
 }
 
@@ -94,12 +120,8 @@ pub struct Syntax {
     n_doc_line: u8,
     doc_block: [Marker; 4],
     n_doc_block: u8,
-    quotes: [u8; 4],
-    n_quotes: u8,
-    raw: [u8; 2],
-    n_raw: u8,
-    triple: [u8; 2],
-    n_triple: u8,
+    pub(crate) openers: [u8; 256],
+    pub(crate) builtin: bool,
     pub multiline_strings: bool,
     pub nested: bool,
     pub quirks: u32,
@@ -111,6 +133,8 @@ pub struct Syntax {
     code_set: [bool; 256],
     /// Search strategy for `code_set`.
     code_matcher: CodeMatcher,
+    /// Search strategy for `code_set` without `{`/`}` (used by `Q_TEMPLATE` when `tpl_n == 0`).
+    outer_code_matcher: CodeMatcher,
     /// `code_set` plus identifier and `&`/`|` bytes (complexity counting).
     cx_set: [bool; 256],
 }
@@ -121,17 +145,6 @@ const fn copy_markers(src: &[&[u8]]) -> ([Marker; 4], u8) {
     let mut i = 0;
     while i < src.len() {
         out[i] = Marker::new(src[i]);
-        i += 1;
-    }
-    (out, src.len() as u8)
-}
-
-const fn copy_bytes<const N: usize>(src: &[u8]) -> ([u8; N], u8) {
-    assert!(src.len() <= N, "too many quotes");
-    let mut out = [0u8; N];
-    let mut i = 0;
-    while i < src.len() {
-        out[i] = src[i];
         i += 1;
     }
     (out, src.len() as u8)
@@ -152,6 +165,7 @@ impl Syntax {
         0,
         Embedded::None,
         false,
+        true,
     );
 
     #[allow(clippy::too_many_arguments)]
@@ -168,6 +182,7 @@ impl Syntax {
         quirks: u32,
         embedded: Embedded,
         programming: bool,
+        builtin: bool,
     ) -> Self {
         let (line, n_line) = copy_markers(line);
         let (doc_line, n_doc_line) = copy_markers(doc_line);
@@ -179,9 +194,10 @@ impl Syntax {
             blocks[i] = (Marker::new(block[i].0), Marker::new(block[i].1));
             i += 1;
         }
-        let (quotes_arr, n_quotes) = copy_bytes::<4>(quotes);
-        let (raw_arr, n_raw) = copy_bytes::<2>(raw);
-        let (triple_arr, n_triple) = copy_bytes::<2>(triple);
+        assert!(
+            quotes.len() <= 4 && raw.len() <= 2 && triple.len() <= 2,
+            "too many quotes"
+        );
 
         let line_tier_ok = block.is_empty()
             && raw.is_empty()
@@ -197,43 +213,64 @@ impl Syntax {
             Tier::LineOnly
         };
 
-        let mut set = [false; 256];
-        set[b'\n' as usize] = true;
+        let mut openers = [0; 256];
         i = 0;
         while i < n_line as usize {
-            set[line[i].bytes[0] as usize] = true;
+            openers[line[i].bytes[0] as usize] |= OPEN_LINE;
             i += 1;
         }
         i = 0;
         while i < block.len() {
-            set[block[i].0[0] as usize] = true;
+            openers[block[i].0[0] as usize] |= OPEN_BLOCK;
             i += 1;
         }
         i = 0;
         while i < quotes.len() {
-            set[quotes[i] as usize] = true;
+            openers[quotes[i] as usize] |= OPEN_QUOTE;
             i += 1;
         }
         i = 0;
         while i < raw.len() {
-            set[raw[i] as usize] = true;
+            openers[raw[i] as usize] |= OPEN_RAW;
             i += 1;
         }
         i = 0;
         while i < triple.len() {
-            set[triple[i] as usize] = true;
+            openers[triple[i] as usize] |= OPEN_TRIPLE;
             i += 1;
         }
-        if quirks & Q_RUST_RAW != 0 {
-            set[b'r' as usize] = true;
+
+        let mut set = [false; 256];
+        i = 0;
+        while i < openers.len() {
+            set[i] = openers[i] != 0;
+            i += 1;
         }
-        if quirks & Q_CPP_RAW != 0 {
-            set[b'R' as usize] = true;
+        set[b'\n' as usize] = true;
+        if builtin {
+            // Rust uses the first hash or the quote. C++ and C# use the quote.
+            if quirks & Q_RUST_RAW != 0 {
+                set[b'#' as usize] = true;
+            }
+            if quirks & (Q_RUST_RAW | Q_CPP_RAW | Q_CSHARP_VERBATIM) != 0 {
+                set[b'"' as usize] = true;
+            }
+        } else {
+            // Overlay markers and quote characters can overlap the quirk's opener.
+            if quirks & Q_RUST_RAW != 0 {
+                set[b'r' as usize] = true;
+            }
+            if quirks & Q_CPP_RAW != 0 {
+                set[b'R' as usize] = true;
+            }
+            if quirks & Q_CSHARP_VERBATIM != 0 {
+                set[b'@' as usize] = true;
+            }
         }
         if quirks & Q_CHAR_LITERALS != 0 {
             set[b'\'' as usize] = true;
         }
-        if quirks & (Q_ELIXIR_DOC | Q_CSHARP_VERBATIM) != 0 {
+        if quirks & Q_ELIXIR_DOC != 0 {
             set[b'@' as usize] = true;
         }
         if quirks & Q_TEMPLATE != 0 {
@@ -259,7 +296,20 @@ impl Syntax {
             set[b'<' as usize] = true;
         }
 
+        let code_matcher = CodeMatcher::new(&set);
+        let outer_code_matcher = if builtin && quirks & Q_TEMPLATE != 0 {
+            let mut outer = set;
+            outer[b'{' as usize] = false;
+            outer[b'}' as usize] = false;
+            CodeMatcher::new(&outer)
+        } else {
+            code_matcher
+        };
+
         let mut cx_set = set;
+        if quirks & Q_CSHARP_VERBATIM != 0 {
+            cx_set[b'@' as usize] = true;
+        }
         let mut b = 0usize;
         while b < 256 {
             let c = b as u8;
@@ -278,12 +328,8 @@ impl Syntax {
             n_doc_line,
             doc_block,
             n_doc_block,
-            quotes: quotes_arr,
-            n_quotes,
-            raw: raw_arr,
-            n_raw,
-            triple: triple_arr,
-            n_triple,
+            openers,
+            builtin,
             multiline_strings,
             nested,
             quirks,
@@ -291,7 +337,8 @@ impl Syntax {
             tier,
             programming,
             code_set: set,
-            code_matcher: CodeMatcher::new(&set),
+            code_matcher,
+            outer_code_matcher,
             cx_set,
         }
     }
@@ -317,21 +364,6 @@ impl Syntax {
     }
 
     #[inline]
-    pub fn quotes(&self) -> &[u8] {
-        &self.quotes[..self.n_quotes as usize]
-    }
-
-    #[inline]
-    pub fn raw(&self) -> &[u8] {
-        &self.raw[..self.n_raw as usize]
-    }
-
-    #[inline]
-    pub fn triple(&self) -> &[u8] {
-        &self.triple[..self.n_triple as usize]
-    }
-
-    #[inline]
     pub fn has(&self, quirk: u32) -> bool {
         self.quirks & quirk != 0
     }
@@ -354,5 +386,11 @@ impl Syntax {
         } else {
             self.code_matcher
         }
+    }
+
+    /// Search strategy for `code_set(false)` without `{`/`}` (used outside `${...}` in JS/TS).
+    #[inline]
+    pub(crate) fn outer_code_matcher(&self) -> CodeMatcher {
+        self.outer_code_matcher
     }
 }

@@ -7,6 +7,7 @@ mod scanner;
 
 use std::path::Path;
 
+pub use lang::classify::{DirClassFlags, MinifyStats};
 pub use lang::{Category, LangDef, Registry, langs};
 pub use scanner::tokens::estimate_tokens;
 pub use scanner::{StreamingScanner, is_binary};
@@ -174,6 +175,33 @@ pub enum PathDetection {
     Unknown,
 }
 
+/// Opaque handle for an ambiguous extension discovered by [`Registry::probe_filename`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AmbiguousExt {
+    pub(crate) default: LangId,
+    pub(crate) ext: &'static str,
+}
+
+impl AmbiguousExt {
+    /// Default language when content disambiguation does not match a more specific rule.
+    pub const fn default_lang(self) -> LangId {
+        self.default
+    }
+}
+
+/// Fast path-only probe separating extensionless files from unrecognized extensions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathProbe {
+    /// Unambiguously matched a language by exact filename or extension.
+    Matched(LangId),
+    /// Matched an ambiguous extension (`.h`, `.m`, `.v`, `.pl`, `.ts`).
+    Ambiguous(AmbiguousExt),
+    /// No match and no non-empty extension (e.g. `deploy`, `.profile`): open for content sniffing.
+    Extensionless,
+    /// Filename has an unrecognized extension (e.g. `expected.stderr`). Content may still identify it.
+    UnknownExtension,
+}
+
 /// Result of full detection with human-readable explanation for `ocloc explain`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectionResult {
@@ -200,6 +228,20 @@ pub fn classify_file(
 /// Scans a whole file's bytes. Handles UTF-8/UTF-16 BOMs and binary content.
 pub fn scan_bytes(reg: &Registry, lang: LangId, data: &[u8], opts: &ScanOptions) -> FileReport {
     scanner::scan(reg, lang, data, opts, false).0
+}
+
+/// Scans a whole file whose bytes have already passed [`is_binary`].
+///
+/// Still handles UTF-8/UTF-16 BOMs. When `check_minify` is `false` (for files already
+/// classified as `Vendored`, `Generated`, or `Minified`), skips the minification check.
+pub fn scan_text_bytes(
+    reg: &Registry,
+    lang: LangId,
+    data: &[u8],
+    opts: &ScanOptions,
+    check_minify: bool,
+) -> FileReport {
+    scanner::scan_text(reg, lang, data, opts, check_minify)
 }
 
 /// Like [`scan_bytes`], also returning the class of every physical line (in order,
