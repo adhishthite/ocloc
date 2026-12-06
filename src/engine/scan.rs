@@ -1,21 +1,29 @@
 //! Parallel filesystem scan: traversal, filtering, single-open reads, and dense per-worker
 //! aggregation into a [`ScanReport`].
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context as _, Result, bail};
 use ignore::overrides::OverrideBuilder;
-use ignore::{DirEntry, ParallelVisitor, ParallelVisitorBuilder, WalkBuilder, WalkState};
+use ignore::{DirEntry, WalkBuilder, WalkState};
 use ocloc_core::{
-    Counts, EmbeddedMode, FileClass, FileReport, LangId, PathDetection, Registry, ScanOptions,
-    StreamingScanner, is_binary, scan_bytes,
+    Counts, DirClassFlags, EmbeddedMode, FileClass, FileReport, LangId, PathProbe, Registry,
+    ScanOptions, StreamingScanner, is_binary, scan_text_bytes,
 };
+#[cfg(all(feature = "git", unix))]
+use ocloc_git::blobs::{BlobReader, WorktreeBlobs};
+use thread_local::ThreadLocal;
 use xxhash_rust::xxh3::{Xxh3, xxh3_64};
+
+#[cfg(not(all(feature = "git", unix)))]
+use self::no_blobs::{BlobReader, WorktreeBlobs};
 
 use super::{SortBy, TokenMode, sort_files, sort_languages};
 use crate::report::{
@@ -31,6 +39,47 @@ const WHOLE_MAX: u64 = 1024 * 1024;
 const SHRINK_ABOVE: usize = 256 * 1024;
 /// Version-control metadata directories that are never walked.
 const VCS_DIRS: [&str; 4] = [".git", ".hg", ".svn", ".jj"];
+/// Descriptors kept free for the process itself: standard streams, an output file, and
+/// inherited descriptors (persistent Git pack handles are budgeted separately).
+const RESERVED_FDS: u64 = 32;
+
+/// Which descriptor-hungry shortcuts a scan may use. A plain walk keeps one descriptor per
+/// thread: the directory it lists, or the file it reads. Scanning inline keeps a file open
+/// beside a directory listing (two), and a cached directory for sibling opens adds a third.
+/// With a low descriptor limit these would fail files that a plain walk reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FdPlan {
+    inline: bool,
+    /// Only read on Unix.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    sibling_open: bool,
+}
+
+impl FdPlan {
+    /// `limit` is the soft limit on open descriptors, `None` for no limit.
+    fn for_limit(limit: Option<u64>, threads: usize) -> Self {
+        let fits =
+            |per_thread: u64| limit.is_none_or(|l| l >= per_thread * threads as u64 + RESERVED_FDS);
+        Self {
+            inline: fits(2),
+            sibling_open: fits(3),
+        }
+    }
+
+    fn detect(threads: usize) -> Self {
+        Self::for_limit(descriptor_limit(), threads)
+    }
+}
+
+#[cfg(unix)]
+fn descriptor_limit() -> Option<u64> {
+    rustix::process::getrlimit(rustix::process::Resource::Nofile).current
+}
+
+#[cfg(not(unix))]
+fn descriptor_limit() -> Option<u64> {
+    None
+}
 
 /// Everything a scan needs. Language filters are resolved ids, not names.
 #[derive(Debug, Clone, Default)]
@@ -61,6 +110,10 @@ pub struct ScanConfig {
     pub collect_files: bool,
     pub sort: SortBy,
     pub verbose: bool,
+    /// Read unmodified tracked files from Git packs instead of opening them (same bytes,
+    /// no per-file `open`). `None` = the `OCLOC_GIT_OBJECTS` variable (`0` or `1`), else
+    /// on for macOS, where `open` dominates a scan.
+    pub git_objects: Option<bool>,
 }
 
 impl ScanConfig {
@@ -79,22 +132,38 @@ impl ScanConfig {
             ..self.scan
         }
     }
+
+    fn git_objects_enabled(&self) -> bool {
+        self.git_objects
+            .unwrap_or_else(|| match std::env::var("OCLOC_GIT_OBJECTS").as_deref() {
+                Ok("0") => false,
+                Ok("1") => true,
+                // Elsewhere `open` is cheap, and inflating a blob costs more than reading
+                // the file.
+                _ => cfg!(target_os = "macos"),
+            })
+    }
 }
 
-/// Read-only state shared by all workers.
-struct Ctx<'a> {
-    cfg: &'a ScanConfig,
-    reg: &'a Registry,
+/// Read-only state shared by all workers. It owns its inputs because the walker's entry
+/// filter must be `'static`.
+struct Ctx {
+    cfg: ScanConfig,
+    reg: Registry,
     opts: ScanOptions,
     /// Lowercased `--ext` values without leading dots.
     ext: HashSet<String>,
     /// Indexed by `LangId`; `None` = all languages allowed.
     lang_ok: Option<Vec<bool>>,
     exact: Option<TokenMode>,
+    /// Per walked directory root, in `Roots` order: its unmodified tracked files, readable
+    /// from Git packs. Empty when pack reads are off.
+    blobs: Vec<Option<WorktreeBlobs>>,
+    fds: FdPlan,
 }
 
-impl<'a> Ctx<'a> {
-    fn new(cfg: &'a ScanConfig, reg: &'a Registry) -> Self {
+impl Ctx {
+    fn new(cfg: &ScanConfig, reg: &Registry) -> Self {
         let lang_ok = (!cfg.langs.is_empty() || !cfg.exclude_langs.is_empty()).then(|| {
             let mut ok = vec![cfg.langs.is_empty(); reg.len()];
             for l in &cfg.langs {
@@ -110,8 +179,8 @@ impl<'a> Ctx<'a> {
             ok
         });
         Self {
-            cfg,
-            reg,
+            cfg: cfg.clone(),
+            reg: reg.clone(),
             opts: cfg.scan_options(),
             ext: cfg
                 .ext
@@ -120,6 +189,8 @@ impl<'a> Ctx<'a> {
                 .collect(),
             lang_ok,
             exact: cfg.tokens.filter(|t| t.is_exact()),
+            blobs: Vec::new(),
+            fds: FdPlan::detect(cfg.resolved_threads()),
         }
     }
 
@@ -243,32 +314,58 @@ impl Partial {
     }
 }
 
-/// Per-thread scanner with a reusable read buffer.
-struct Worker<'a> {
-    ctx: &'a Ctx<'a>,
+/// Language and class settled from a file's leading bytes.
+struct Picked {
+    lang: LangId,
+    class: FileClass,
+}
+
+impl Picked {
+    /// A file already classified as vendored, generated, or minified keeps that class
+    /// whatever its content says, so the scanner can skip its own minification test.
+    fn check_minify(&self) -> bool {
+        !matches!(
+            self.class,
+            FileClass::Vendored | FileClass::Generated | FileClass::Minified
+        )
+    }
+}
+
+/// Per-thread scanner with reusable buffers.
+struct Worker {
+    /// Read buffer. Kept at `CHUNK` bytes between files.
     buf: Vec<u8>,
+    blob_reader: BlobReader,
+    /// Parent of the previous file, and a descriptor for it once a second sibling follows.
+    #[cfg(unix)]
+    directory: (PathBuf, Option<File>),
+    /// Parent of the previous file (relative to its root) and its class flags.
+    flags: (Vec<u8>, DirClassFlags),
     part: Partial,
 }
 
-impl<'a> Worker<'a> {
-    fn new(ctx: &'a Ctx<'a>) -> Self {
+impl Worker {
+    fn new(ctx: &Ctx) -> Self {
         Self {
-            ctx,
             buf: vec![0; CHUNK],
+            blob_reader: BlobReader::default(),
+            #[cfg(unix)]
+            directory: Default::default(),
+            flags: Default::default(),
             part: Partial::new(ctx.reg.len()),
         }
     }
 
     /// Scans one regular file. `rel` is relative to its scan root (used for
-    /// classification); `path` is how it is opened and reported.
-    fn file(&mut self, path: &Path, rel: &Path) {
-        let ctx = self.ctx;
+    /// classification); `path` is how it is opened and reported. `blobs` can supply the
+    /// content of an unmodified tracked file; its paths are relative to the same root.
+    fn file(&mut self, ctx: &Ctx, path: &Path, rel: &Path, blobs: Option<&WorktreeBlobs>) {
         self.part.stats.files_visited += 1;
         if !ctx.ext_allowed(path) {
             return self.part.ignored();
         }
-        let by_path = ctx.reg.detect_path(path);
-        if let PathDetection::Matched(id) = by_path
+        let probe = ctx.reg.probe_path(path);
+        if let PathProbe::Matched(id) = probe
             && !ctx.lang_allowed(id)
         {
             return self.part.ignored();
@@ -286,76 +383,257 @@ impl<'a> Worker<'a> {
                 Err(e) => return self.part.error(ctx.cfg.verbose, &PathErr(path, &e)),
             }
         }
-        if let Err(e) = self.read_and_scan(path, rel, by_path) {
+        if let Some(blobs) = blobs
+            && self.scan_blob(ctx, blobs, path, rel, probe).is_some()
+        {
+            return;
+        }
+        if let Err(e) = self.read_and_scan(ctx, path, rel, probe) {
             self.part.error(ctx.cfg.verbose, &PathErr(path, &e));
         }
     }
 
-    fn read_and_scan(&mut self, path: &Path, rel: &Path, by_path: PathDetection) -> io::Result<()> {
-        let ctx = self.ctx;
-        let mut file = File::open(path)?;
-        self.buf.resize(CHUNK, 0);
-        let n = read_full(&mut file, &mut self.buf)?;
+    /// Ancestor-directory class flags of a file in `parent`, reused for consecutive files of
+    /// one directory.
+    fn dir_flags(&mut self, parent: &Path) -> DirClassFlags {
+        let key = parent.as_os_str().as_encoded_bytes();
+        if self.flags.0 != key {
+            self.flags.0.clear();
+            self.flags.0.extend_from_slice(key);
+            self.flags.1 = parent
+                .components()
+                .fold(DirClassFlags::default(), |flags, c| match c {
+                    Component::Normal(name) => flags.enter_dir(name),
+                    _ => flags,
+                });
+        }
+        self.flags.1
+    }
+
+    /// Inspects the first `n` bytes of the file (in `buf`): counts an empty or binary file,
+    /// then settles language and class. `None` means the file is finished.
+    ///
+    /// Every unresolved path gets full content detection: unknown extensions and
+    /// extensionless files may still be scripts, modelines, or XML.
+    fn sample(&mut self, ctx: &Ctx, rel: &Path, probe: PathProbe, n: usize) -> Option<Picked> {
         if n == 0 {
             self.part.hidden.empty_files += 1;
             self.part.stats.files_empty += 1;
             if ctx.cfg.skip_empty {
-                return Ok(());
+                return None;
             }
         }
         let sample = &self.buf[..n];
         if is_binary(sample) {
             self.part.hidden.binary_files += 1;
             self.part.stats.files_binary += 1;
-            return Ok(());
+            return None;
         }
-        let lang = match by_path {
-            PathDetection::Matched(id) => id,
-            _ => match ctx.reg.detect(path, sample) {
-                Some(id) if ctx.lang_allowed(id) => id,
-                _ => {
-                    self.part.ignored();
-                    return Ok(());
-                }
-            },
-        };
-        let class = ctx.reg.classify_file(rel, sample, Some(lang), None);
-
-        let (report, dedup_key) = if n < CHUNK {
-            self.scan_whole(lang, n)
-        } else if file.metadata()?.len() > WHOLE_MAX {
-            self.scan_stream(&mut file, lang, n)?
-        } else {
-            self.buf.truncate(n);
-            file.read_to_end(&mut self.buf)?;
-            let len = self.buf.len();
-            let r = self.scan_whole(lang, len);
-            if self.buf.capacity() > SHRINK_ABOVE {
-                self.buf.truncate(CHUNK);
-                self.buf.shrink_to(CHUNK);
+        let lang = match probe {
+            PathProbe::Matched(id) => Some(id),
+            PathProbe::Ambiguous(amb) => Some(ctx.reg.detect_ambiguous(amb, sample)),
+            PathProbe::Extensionless | PathProbe::UnknownExtension => {
+                ctx.reg.detect_content(sample)
             }
-            r
         };
+        let Some(lang) = lang.filter(|&id| ctx.lang_allowed(id)) else {
+            self.part.ignored();
+            return None;
+        };
+        // The scanner tests minified content on the whole file, in the same pass. That
+        // equals the test on the sample unless the sample is a prefix of the file or a
+        // byte-order mark shifts the text, so those cases keep the sample test.
+        let bom = sample.starts_with(b"\xEF\xBB\xBF")
+            || sample.starts_with(b"\xFF\xFE")
+            || sample.starts_with(b"\xFE\xFF");
+        let sample_test = bom || n >= CHUNK;
+        let parent = rel.parent().unwrap_or(Path::new(""));
+        let flags = self.dir_flags(parent);
+        let name = rel.file_name().unwrap_or_default();
+        let class =
+            ctx.reg
+                .classify_with_dir_flags(name, flags, &self.buf[..n], Some(lang), sample_test);
+        Some(Picked { lang, class })
+    }
+
+    /// Scans an unmodified tracked file from its Git blob, without opening the file.
+    /// `None` means nothing was counted and the file must be read from disk.
+    fn scan_blob(
+        &mut self,
+        ctx: &Ctx,
+        blobs: &WorktreeBlobs,
+        path: &Path,
+        rel: &Path,
+        probe: PathProbe,
+    ) -> Option<()> {
+        let done = self.blob_scan(ctx, blobs, path, rel, probe);
+        // A pack read can grow the buffer to a whole file, also when it fails.
+        self.shrink_buf();
+        done
+    }
+
+    fn blob_scan(
+        &mut self,
+        ctx: &Ctx,
+        blobs: &WorktreeBlobs,
+        path: &Path,
+        rel: &Path,
+        probe: PathProbe,
+    ) -> Option<()> {
+        if blobs.is_disabled() {
+            return None;
+        }
+        let md = std::fs::symlink_metadata(path).ok()?;
+        // A file without a known language is usually finished after its detection sample.
+        let want = match probe {
+            PathProbe::Extensionless | PathProbe::UnknownExtension => CHUNK,
+            _ => usize::MAX,
+        };
+        let len = blobs.read(&mut self.blob_reader, rel, &md, want, &mut self.buf)?;
+        let len = usize::try_from(len).ok()?;
+        if let Some(pick) = self.sample(ctx, rel, probe, len.min(CHUNK)) {
+            // `sample` counted nothing here (the file is neither empty nor finished), so
+            // falling back to the disk read is still exact.
+            if self.buf.len() < len {
+                blobs.read(&mut self.blob_reader, rel, &md, usize::MAX, &mut self.buf)?;
+            }
+            let (report, dedup_key) = self.scan_whole(ctx, pick.lang, len, pick.check_minify());
+            self.record(ctx, path, pick, report, dedup_key);
+        }
+        Some(())
+    }
+
+    /// Shrinks a buffer that grew for one large file.
+    fn shrink_buf(&mut self) {
+        if self.buf.capacity() > SHRINK_ABOVE {
+            self.buf.truncate(CHUNK);
+            self.buf.shrink_to(CHUNK);
+        }
+    }
+
+    fn record(
+        &mut self,
+        ctx: &Ctx,
+        path: &Path,
+        pick: Picked,
+        report: FileReport,
+        dedup_key: Option<(u64, u64)>,
+    ) {
         if ctx.cfg.dedup {
             self.part.dedup.push(DedupCandidate {
                 key: dedup_key,
-                lang,
-                class,
+                lang: pick.lang,
+                class: pick.class,
                 report,
                 path: path.to_path_buf(),
             });
         } else {
-            self.part.add(ctx, lang, class, &report, path);
+            self.part.add(ctx, pick.lang, pick.class, &report, path);
         }
+    }
+
+    /// Opens `path`, through a cached descriptor of its directory when siblings follow each
+    /// other. Any failure of that shortcut falls back to an ordinary open.
+    #[cfg(unix)]
+    fn open(&mut self, ctx: &Ctx, path: &Path) -> io::Result<File> {
+        if ctx.fds.sibling_open
+            && let Some(file) = self.open_sibling(path)
+        {
+            return Ok(file);
+        }
+        match File::open(path) {
+            // Out of descriptors: give back the optional one and retry.
+            Err(e) if is_fd_limit(&e) && self.directory.1.take().is_some() => File::open(path),
+            result => result,
+        }
+    }
+
+    /// Siblings share the kernel lookup of their parent directory: the second consecutive
+    /// file of a directory opens the directory once, and later siblings use `openat` on it.
+    /// The first file of a directory (common for single-file inputs) costs nothing extra.
+    #[cfg(unix)]
+    fn open_sibling(&mut self, path: &Path) -> Option<File> {
+        use rustix::fs::{Mode, OFlags, openat};
+
+        let (parent, name) = (path.parent()?, path.file_name()?);
+        let (last, fd) = &mut self.directory;
+        if last.as_os_str() != parent.as_os_str() {
+            last.clear();
+            last.push(parent);
+            *fd = None;
+            return None;
+        }
+        if parent.as_os_str().is_empty() {
+            return None;
+        }
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC;
+        if fd.is_none() {
+            *fd = rustix::fs::open(parent, flags | OFlags::DIRECTORY, Mode::empty())
+                .ok()
+                .map(File::from);
+        }
+        if let Some(dir) = fd.as_ref()
+            && let Ok(file) = openat(dir, name, flags, Mode::empty())
+        {
+            return Some(file.into());
+        }
+        // The directory may have moved, or the descriptor limit may be low. Release the
+        // optional descriptor and let the ordinary open retry.
+        *fd = None;
+        None
+    }
+
+    #[cfg(not(unix))]
+    fn open(&mut self, _ctx: &Ctx, path: &Path) -> io::Result<File> {
+        File::open(path)
+    }
+
+    fn read_and_scan(
+        &mut self,
+        ctx: &Ctx,
+        path: &Path,
+        rel: &Path,
+        probe: PathProbe,
+    ) -> io::Result<()> {
+        let mut file = self.open(ctx, path)?;
+        self.buf.resize(CHUNK, 0);
+        let n = read_full(&mut file, &mut self.buf)?;
+        let Some(pick) = self.sample(ctx, rel, probe, n) else {
+            return Ok(());
+        };
+
+        let (report, dedup_key) = if n < CHUNK {
+            self.scan_whole(ctx, pick.lang, n, pick.check_minify())
+        } else if file.metadata()?.len() > WHOLE_MAX {
+            self.scan_stream(ctx, &mut file, pick.lang, n)?
+        } else {
+            self.buf.truncate(n);
+            let read = file.read_to_end(&mut self.buf);
+            let scanned = read.map(|_| {
+                let len = self.buf.len();
+                self.scan_whole(ctx, pick.lang, len, pick.check_minify())
+            });
+            // Also after a failed read: the buffer may have grown before the error.
+            self.shrink_buf();
+            scanned?
+        };
+        self.record(ctx, path, pick, report, dedup_key);
         Ok(())
     }
 
     /// Scans `buf[..len]` and returns an optional `(len, hash)` key when `--dedup` is active.
-    fn scan_whole(&mut self, lang: LangId, len: usize) -> (FileReport, Option<(u64, u64)>) {
-        let ctx = self.ctx;
+    /// The bytes must have passed `is_binary`. `check_minify` is `false` only for a file
+    /// whose class is already settled.
+    fn scan_whole(
+        &mut self,
+        ctx: &Ctx,
+        lang: LangId,
+        len: usize,
+        check_minify: bool,
+    ) -> (FileReport, Option<(u64, u64)>) {
         let data = &self.buf[..len];
         let dedup_key = (ctx.cfg.dedup && len > 0).then(|| (len as u64, xxh3_64(data)));
-        let mut r = scan_bytes(ctx.reg, lang, data, &ctx.opts);
+        let mut r = scan_text_bytes(&ctx.reg, lang, data, &ctx.opts, check_minify);
         if let Some(mode) = ctx.exact {
             r.tokens = mode.count(data);
         }
@@ -366,12 +644,12 @@ impl<'a> Worker<'a> {
     /// Exact token counts split on newline boundaries so line-oriented files stay exact.
     fn scan_stream(
         &mut self,
+        ctx: &Ctx,
         file: &mut File,
         lang: LangId,
         first: usize,
     ) -> io::Result<(FileReport, Option<(u64, u64)>)> {
-        let ctx = self.ctx;
-        let mut sc = StreamingScanner::new(ctx.reg, lang, ctx.opts);
+        let mut sc = StreamingScanner::new(&ctx.reg, lang, ctx.opts);
         let mut hasher = ctx.cfg.dedup.then(Xxh3::new);
         let mut tokens = 0u64;
         let mut exact_carry: Vec<u8> = Vec::new();
@@ -415,6 +693,13 @@ impl<'a> Worker<'a> {
         }
         Ok((r, dedup_key))
     }
+}
+
+/// The process or the system has no file descriptor left.
+#[cfg(unix)]
+fn is_fd_limit(e: &io::Error) -> bool {
+    use rustix::io::Errno;
+    matches!(e.raw_os_error(), Some(n) if n == Errno::MFILE.raw_os_error() || n == Errno::NFILE.raw_os_error())
 }
 
 fn effective_class(class: FileClass, r: &FileReport) -> FileClass {
@@ -502,61 +787,118 @@ fn is_vcs_dir(name: &std::ffi::OsStr) -> bool {
     VCS_DIRS.iter().any(|d| name == *d)
 }
 
-/// Builds the parallel visitor for each walker thread; each merges its results on drop.
-struct VisitorBuilder<'a> {
-    ctx: &'a Ctx<'a>,
-    roots: &'a [PathBuf],
-    out: &'a Mutex<Vec<Partial>>,
-}
+/// The walked directory roots. A path belongs to the deepest root that contains it, so
+/// overlapping roots (`/repo` and `/repo/a/b`) resolve a file the same way in every walk and
+/// in any input order.
+struct Roots(Vec<(PathBuf, usize)>);
 
-impl<'s, 'a: 's> ParallelVisitorBuilder<'s> for VisitorBuilder<'a> {
-    fn build(&mut self) -> Box<dyn ParallelVisitor + 's> {
-        Box::new(Visitor {
-            worker: Worker::new(self.ctx),
-            roots: self.roots,
-            out: self.out,
-        })
+impl Roots {
+    fn new(dirs: &[PathBuf]) -> Self {
+        Self(
+            dirs.iter()
+                .map(|d| (d.clone(), d.components().count()))
+                .collect(),
+        )
+    }
+
+    /// Index of the deepest root containing `path`, and `path` relative to it. The relative
+    /// path is empty for the root itself. Equally deep roots (a repeated input) resolve to
+    /// the first.
+    fn resolve<'p>(&self, path: &'p Path) -> Option<(usize, &'p Path)> {
+        let mut best: Option<(usize, usize, &'p Path)> = None;
+        for (i, (root, depth)) in self.0.iter().enumerate() {
+            if let Ok(rel) = path.strip_prefix(root)
+                && best.is_none_or(|(_, d, _)| *depth > d)
+            {
+                best = Some((i, *depth, rel));
+            }
+        }
+        best.map(|(i, _, rel)| (i, rel))
     }
 }
 
-struct Visitor<'a> {
-    worker: Worker<'a>,
-    roots: &'a [PathBuf],
-    out: &'a Mutex<Vec<Partial>>,
+/// Files and directories of the parallel walk.
+///
+/// `ignore` enqueues every entry of a directory before any of them runs, so one wide
+/// directory would otherwise buffer all its paths. Once enough files are queued for other
+/// workers to steal, the enumerating worker scans further files itself, in the directory it
+/// is reading. Directories always stay in `ignore`'s work-stealing queue.
+///
+/// Ordering that the Git object reader needs: `ignore` reports a directory to [`visit`]
+/// before it lists the directory's entries, and it lists the entries before another worker
+/// can receive any of them. So [`WorktreeBlobs::enter_dir`] has run for a file's directory
+/// and all directories above it before the file is scanned, inline or stolen.
+///
+/// [`visit`]: FileWork::visit
+struct FileWork {
+    ctx: Arc<Ctx>,
+    roots: Roots,
+    workers: ThreadLocal<RefCell<Worker>>,
+    /// Files accepted by the filter that no worker has started yet.
+    queued: AtomicUsize,
+    queue_limit: usize,
 }
 
-impl ParallelVisitor for Visitor<'_> {
-    fn visit(&mut self, entry: Result<DirEntry, ignore::Error>) -> WalkState {
+impl FileWork {
+    fn with_worker(&self, f: impl FnOnce(&mut Worker)) {
+        let worker = self.workers.get_or(|| RefCell::new(Worker::new(&self.ctx)));
+        f(&mut worker.borrow_mut());
+    }
+
+    fn scan(&self, path: &Path) {
+        let (blobs, rel) = match self.roots.resolve(path) {
+            Some((i, rel)) if !rel.as_os_str().is_empty() => {
+                (self.ctx.blobs.get(i).and_then(Option::as_ref), rel)
+            }
+            _ => (None, path),
+        };
+        self.with_worker(|w| w.file(&self.ctx, path, rel, blobs));
+    }
+
+    fn enter_dir(&self, path: &Path) {
+        if let Some((i, rel)) = self.roots.resolve(path)
+            && let Some(Some(blobs)) = self.ctx.blobs.get(i)
+        {
+            blobs.enter_dir(path, rel);
+        }
+    }
+
+    /// The walker calls this on the thread that lists a directory, after its ignore and
+    /// symlink checks. `false` drops the entry: a version-control directory, or a file
+    /// that this call scanned.
+    fn enqueue(&self, entry: &DirEntry) -> bool {
+        if is_vcs_dir(entry.file_name()) {
+            return false;
+        }
+        if entry.file_type().is_some_and(|t| t.is_file()) {
+            if self.queued.load(Ordering::Relaxed) >= self.queue_limit {
+                self.scan(entry.path());
+                return false;
+            }
+            // Racing producers can overshoot the soft limit by one per worker.
+            self.queued.fetch_add(1, Ordering::Relaxed);
+        }
+        true
+    }
+
+    fn visit(&self, entry: Result<DirEntry, ignore::Error>) -> WalkState {
         match entry {
-            Ok(dent) => {
-                // `d_type` from the directory read: symlinks stay symlinks (and are
-                // skipped) unless the walker follows them.
-                if dent.file_type().is_some_and(|t| t.is_file()) {
-                    let path = dent.path();
-                    let rel = self
-                        .roots
-                        .iter()
-                        .find_map(|r| path.strip_prefix(r).ok())
-                        .filter(|r| !r.as_os_str().is_empty())
-                        .unwrap_or(path);
-                    self.worker.file(path, rel);
+            // `d_type` from the directory read: symlinks stay symlinks (and are skipped)
+            // unless the walker follows them.
+            Ok(entry) => match entry.file_type() {
+                Some(t) if t.is_file() => {
+                    // Roots are directories, and the filter never sees them.
+                    if entry.depth() != 0 {
+                        self.queued.fetch_sub(1, Ordering::Relaxed);
+                    }
+                    self.scan(entry.path());
                 }
-            }
-            Err(e) => {
-                let verbose = self.worker.ctx.cfg.verbose;
-                self.worker.part.error(verbose, &e);
-            }
+                Some(t) if t.is_dir() => self.enter_dir(entry.path()),
+                _ => {}
+            },
+            Err(e) => self.with_worker(|w| w.part.error(self.ctx.cfg.verbose, &e)),
         }
         WalkState::Continue
-    }
-}
-
-impl Drop for Visitor<'_> {
-    fn drop(&mut self) {
-        let part = std::mem::take(&mut self.worker.part);
-        if let Ok(mut out) = self.out.lock() {
-            out.push(part);
-        }
     }
 }
 
@@ -574,8 +916,7 @@ fn walk_builder(cfg: &ScanConfig, roots: &[PathBuf]) -> Result<WalkBuilder> {
         .parents(respect)
         .require_git(false)
         .follow_links(cfg.follow_symlinks)
-        .threads(cfg.resolved_threads())
-        .filter_entry(|e| !is_vcs_dir(e.file_name()));
+        .threads(cfg.resolved_threads());
     for f in &cfg.ignore_files {
         if let Some(e) = b.add_ignore(f) {
             bail!("--ignore-file {}: {e}", f.display());
@@ -597,13 +938,40 @@ fn walk_builder(cfg: &ScanConfig, roots: &[PathBuf]) -> Result<WalkBuilder> {
     Ok(b)
 }
 
+fn walk_files(ctx: &Arc<Ctx>, roots: &[PathBuf], total: &mut Partial) -> Result<()> {
+    let mut builder = walk_builder(&ctx.cfg, roots)?;
+    let work = Arc::new(FileWork {
+        ctx: Arc::clone(ctx),
+        roots: Roots::new(roots),
+        workers: ThreadLocal::new(),
+        queued: AtomicUsize::new(0),
+        queue_limit: if ctx.fds.inline {
+            ctx.cfg.resolved_threads() * 16
+        } else {
+            usize::MAX
+        },
+    });
+    let filter = Arc::clone(&work);
+    builder.filter_entry(move |entry| filter.enqueue(entry));
+    builder
+        .build_parallel()
+        .run(|| Box::new(|entry| work.visit(entry)));
+    // The walk is over, so only `builder` still holds the filter.
+    drop(builder);
+    let work = Arc::into_inner(work).expect("walk has finished");
+    for worker in work.workers {
+        total.merge(worker.into_inner().part);
+    }
+    Ok(())
+}
+
 /// Runs a scan and aggregates it into a report.
 pub fn scan(cfg: &ScanConfig, reg: &Registry) -> Result<ScanReport> {
     let start = Instant::now();
     if let Some(t) = cfg.tokens {
         t.ensure_available()?;
     }
-    let ctx = Ctx::new(cfg, reg);
+    let mut ctx = Ctx::new(cfg, reg);
     let inputs: Vec<PathBuf> = if cfg.paths.is_empty() {
         vec![PathBuf::from(".")]
     } else {
@@ -618,12 +986,12 @@ pub fn scan(cfg: &ScanConfig, reg: &Registry) -> Result<ScanReport> {
         let mut w = Worker::new(&ctx);
         for p in &inputs {
             if p.as_os_str() == "-" {
-                stdin(&mut w)?;
+                stdin(&ctx, &mut w)?;
             } else if p.is_dir() {
                 dirs.push(p.clone());
             } else if p.exists() {
                 let rel = p.file_name().map_or(p.as_path(), Path::new);
-                w.file(p, rel);
+                w.file(&ctx, p, rel, None);
             } else {
                 bail!("{}: no such file or directory", p.display());
             }
@@ -631,18 +999,38 @@ pub fn scan(cfg: &ScanConfig, reg: &Registry) -> Result<ScanReport> {
         total.merge(std::mem::take(&mut w.part));
     }
 
+    let threads = cfg.resolved_threads();
+    let fd_limit = descriptor_limit();
+    if !dirs.is_empty() && cfg.git_objects_enabled() {
+        // Reserve enough descriptors for stdio + parallel walking (2 per thread for inline
+        // scans + `RESERVED_FDS`) so persistent pack handles can never starve `read_dir` or
+        // `open` under `RLIMIT_NOFILE`.
+        let mut pack_budget = fd_limit.map_or(usize::MAX, |l| {
+            usize::try_from(l.saturating_sub(RESERVED_FDS + 2 * threads as u64))
+                .unwrap_or(usize::MAX)
+        });
+        ctx.blobs = dirs
+            .iter()
+            .map(|d| {
+                if pack_budget == 0 {
+                    return None;
+                }
+                let b = WorktreeBlobs::discover_with_max_packs(d, WHOLE_MAX, pack_budget)?;
+                pack_budget = pack_budget.saturating_sub(b.pack_count());
+                Some(b)
+            })
+            .collect();
+    }
+    let opened_packs: u64 = ctx
+        .blobs
+        .iter()
+        .flatten()
+        .map(|b| b.pack_count() as u64)
+        .sum();
+    ctx.fds = FdPlan::for_limit(fd_limit.map(|l| l.saturating_sub(opened_packs)), threads);
+    let ctx = Arc::new(ctx);
     if !dirs.is_empty() {
-        let out = Mutex::new(Vec::new());
-        walk_builder(cfg, &dirs)?
-            .build_parallel()
-            .visit(&mut VisitorBuilder {
-                ctx: &ctx,
-                roots: &dirs,
-                out: &out,
-            });
-        for part in out.into_inner().expect("worker results") {
-            total.merge(part);
-        }
+        walk_files(&ctx, &dirs, &mut total)?;
     }
 
     if cfg.dedup {
@@ -672,8 +1060,7 @@ pub fn scan(cfg: &ScanConfig, reg: &Registry) -> Result<ScanReport> {
 }
 
 /// Scans stdin as one file. The language comes from `--lang`, else from content.
-fn stdin(w: &mut Worker) -> Result<()> {
-    let ctx = w.ctx;
+fn stdin(ctx: &Ctx, w: &mut Worker) -> Result<()> {
     let mut data = Vec::new();
     io::stdin()
         .read_to_end(&mut data)
@@ -704,25 +1091,17 @@ fn stdin(w: &mut Worker) -> Result<()> {
     let class = ctx.reg.classify_file(path, &data, Some(lang), None);
     w.buf = data;
     let len = w.buf.len();
-    let (r, dedup_key) = w.scan_whole(lang, len);
-    if ctx.cfg.dedup {
-        w.part.dedup.push(DedupCandidate {
-            key: dedup_key,
-            lang,
-            class,
-            report: r,
-            path: path.to_path_buf(),
-        });
-    } else {
-        w.part.add(ctx, lang, class, &r, path);
-    }
+    // Stdin keeps the full classification: no directory context, and one file only.
+    let (r, dedup_key) = w.scan_whole(ctx, lang, len, true);
+    let pick = Picked { lang, class };
+    w.record(ctx, path, pick, r, dedup_key);
     w.buf = vec![0; CHUNK];
     Ok(())
 }
 
 fn build_report(ctx: &Ctx, total: Partial, inputs: &[PathBuf]) -> ScanReport {
-    let cfg = ctx.cfg;
-    let reg = ctx.reg;
+    let cfg = &ctx.cfg;
+    let reg = &ctx.reg;
     let included = |c: FileClass| cfg.include_all_classes || !c.is_excluded_by_default();
     let mut hidden = total.hidden;
     let mut totals = TotalsSummary::default();
@@ -837,6 +1216,52 @@ const CLASSES: [FileClass; FileClass::COUNT] = [
     FileClass::Minified,
 ];
 
+/// Stand-ins for builds without the Git object reader (`--no-default-features`, or no Unix):
+/// nothing is ever served.
+#[cfg(not(all(feature = "git", unix)))]
+mod no_blobs {
+    use std::fs::Metadata;
+    use std::path::Path;
+
+    #[derive(Default)]
+    pub struct BlobReader {}
+
+    pub enum WorktreeBlobs {}
+
+    impl WorktreeBlobs {
+        pub fn discover_with_max_packs(
+            _dir: &Path,
+            _limit: u64,
+            _max_packs: usize,
+        ) -> Option<Self> {
+            None
+        }
+
+        pub fn pack_count(&self) -> usize {
+            match *self {}
+        }
+
+        pub fn is_disabled(&self) -> bool {
+            match *self {}
+        }
+
+        pub fn enter_dir(&self, _dir: &Path, _rel: &Path) {
+            match *self {}
+        }
+
+        pub fn read(
+            &self,
+            _reader: &mut BlobReader,
+            _rel: &Path,
+            _md: &Metadata,
+            _max: usize,
+            _out: &mut Vec<u8>,
+        ) -> Option<u64> {
+            match *self {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -846,6 +1271,92 @@ mod tests {
         for (i, c) in CLASSES.iter().enumerate() {
             assert_eq!(c.index(), i);
         }
+    }
+
+    #[test]
+    fn descriptor_plan_follows_the_limit_and_thread_count() {
+        let full = FdPlan {
+            inline: true,
+            sibling_open: true,
+        };
+        let inline_only = FdPlan {
+            inline: true,
+            sibling_open: false,
+        };
+        let plain = FdPlan {
+            inline: false,
+            sibling_open: false,
+        };
+        assert_eq!(FdPlan::for_limit(None, 256), full);
+        assert_eq!(FdPlan::for_limit(Some(256), 8), full);
+        // 3 per thread plus the reserve fits exactly at 56 for 8 threads.
+        assert_eq!(FdPlan::for_limit(Some(56), 8), full);
+        assert_eq!(FdPlan::for_limit(Some(55), 8), inline_only);
+        assert_eq!(FdPlan::for_limit(Some(48), 8), inline_only);
+        assert_eq!(FdPlan::for_limit(Some(47), 8), plain);
+        assert_eq!(FdPlan::for_limit(Some(256), 120), plain);
+        assert_eq!(FdPlan::for_limit(Some(256), 64), full);
+        assert_eq!(FdPlan::for_limit(Some(0), 1), plain);
+    }
+
+    #[test]
+    fn roots_resolve_to_the_deepest_root_in_any_order() {
+        let p = |s: &str| PathBuf::from(s);
+        for roots in [[p("/r"), p("/r/a/b")], [p("/r/a/b"), p("/r")]] {
+            let deep = roots.iter().position(|r| r == Path::new("/r/a/b")).unwrap();
+            let shallow = 1 - deep;
+            let roots = Roots::new(&roots);
+            assert_eq!(
+                roots.resolve(Path::new("/r/a/b/x.rs")),
+                Some((deep, Path::new("x.rs")))
+            );
+            assert_eq!(
+                roots.resolve(Path::new("/r/a/b")),
+                Some((deep, Path::new("")))
+            );
+            assert_eq!(
+                roots.resolve(Path::new("/r/a/c.rs")),
+                Some((shallow, Path::new("a/c.rs")))
+            );
+            assert_eq!(roots.resolve(Path::new("/elsewhere/x.rs")), None);
+            // A sibling that merely shares a name prefix is not below the root.
+            assert_eq!(
+                roots.resolve(Path::new("/r/a/bc/x.rs")),
+                Some((shallow, Path::new("a/bc/x.rs")))
+            );
+        }
+        // Equally deep roots (a repeated input) resolve to the first.
+        let twice = Roots::new(&[p("/r"), p("/r/")]);
+        assert_eq!(
+            twice.resolve(Path::new("/r/x.rs")),
+            Some((0, Path::new("x.rs")))
+        );
+        // Relative roots, as the walker reports them.
+        let dots = Roots::new(&[p("."), p("./src")]);
+        assert_eq!(
+            dots.resolve(Path::new("./src/a.rs")),
+            Some((1, Path::new("a.rs")))
+        );
+        assert_eq!(
+            dots.resolve(Path::new("./lib/a.rs")),
+            Some((0, Path::new("lib/a.rs")))
+        );
+    }
+
+    #[test]
+    fn directory_flags_follow_the_parent_of_each_file() {
+        let ctx = Ctx::new(&ScanConfig::default(), Registry::builtin());
+        let mut w = Worker::new(&ctx);
+        let vendored = w.dir_flags(Path::new("a/vendor/b"));
+        assert!(vendored.is_vendored() && !vendored.is_test());
+        // The same parent again, then a different one: nothing leaks between directories.
+        assert_eq!(w.dir_flags(Path::new("a/vendor/b")), vendored);
+        let tests = w.dir_flags(Path::new("x/tests"));
+        assert!(tests.is_test() && !tests.is_vendored());
+        let docs = w.dir_flags(Path::new("./docs/guide"));
+        assert!(docs.is_docs() && !docs.is_test());
+        assert_eq!(w.dir_flags(Path::new("")), DirClassFlags::default());
+        assert_eq!(w.dir_flags(Path::new("src/lib")), DirClassFlags::default());
     }
 
     #[test]

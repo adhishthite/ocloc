@@ -18,6 +18,16 @@ pub(crate) const W: usize = 128;
 /// Maximum lookbehind of a single decision.
 pub(crate) const LB: usize = 32;
 
+const TEMPLATE_SET: [bool; 256] = {
+    let mut s = [false; 256];
+    s[b'`' as usize] = true;
+    s[b'\\' as usize] = true;
+    s[b'$' as usize] = true;
+    s[b'\n' as usize] = true;
+    s
+};
+const TEMPLATE_MATCHER: CodeMatcher = CodeMatcher::new(&TEMPLATE_SET);
+
 const CODE: u8 = 1;
 const COMMENT: u8 = 2;
 const DOC: u8 = 4;
@@ -105,9 +115,11 @@ pub(crate) struct Core<'r> {
     set: &'r [bool; 256],
     /// Finds the next `set` byte (SIMD where the set is small).
     matcher: CodeMatcher,
+    outer_template: bool,
     mode: Mode,
     pub(crate) flags: u8,
     esc_nl: bool,
+    skipped_line_break: bool,
     pending_heredoc: Option<Heredoc>,
     pending_region: Option<(Option<LangId>, RegionEnd)>,
     tpl: [u16; TEMPLATE_DEPTH],
@@ -185,9 +197,11 @@ impl<'r> Core<'r> {
             syn,
             set: syn.code_set(cx),
             matcher: syn.code_matcher(cx),
+            outer_template: false,
             mode: Mode::Code,
             flags: 0,
             esc_nl: false,
+            skipped_line_break: false,
             pending_heredoc: None,
             pending_region: None,
             tpl: [0; TEMPLATE_DEPTH],
@@ -200,6 +214,26 @@ impl<'r> Core<'r> {
             hooks: embed || syn.has(Q_RUBY_BLOCK | Q_POD),
             complexity: 0,
         }
+    }
+
+    /// Ignoring braces outside interpolations is equivalent while the absolute
+    /// brace depth cannot saturate. Whole-buffer scans can bound it up front.
+    pub(crate) fn enable_outer_template_matcher(&mut self, data: &[u8]) {
+        if self.syn.builtin
+            && self.syn.has(Q_TEMPLATE)
+            && !self.cx
+            && (data.len() <= u16::MAX as usize
+                || memchr::memchr_iter(b'{', data).count() < u16::MAX as usize)
+        {
+            self.outer_template = true;
+            self.matcher = self.syn.outer_code_matcher();
+        }
+    }
+
+    /// Embedded regions or custom markers can consume newlines outside the
+    /// regular line counter. A malformed char literal can also contain an LF.
+    pub(crate) fn emits_physical_lines(&self) -> bool {
+        self.syn.builtin && !self.embed && !self.skipped_line_break
     }
 
     pub(crate) fn class(&self) -> LineClass {
@@ -226,8 +260,18 @@ impl<'r> Core<'r> {
         limit: usize,
         sink: &mut S,
     ) -> (usize, Option<Enter>) {
+        self.run_with_search::<false, S>(buf, p, limit, sink)
+    }
+
+    pub(crate) fn run_with_search<const SCALAR: bool, S: Sink>(
+        &mut self,
+        buf: &[u8],
+        p: usize,
+        limit: usize,
+        sink: &mut S,
+    ) -> (usize, Option<Enter>) {
         match self.syn.tier {
-            Tier::Full => self.run_full(buf, p, limit, sink),
+            Tier::Full => self.run_full::<SCALAR, S>(buf, p, limit, sink),
             _ => (self.run_simple(buf, p, limit, sink), None),
         }
     }
@@ -244,6 +288,12 @@ impl<'r> Core<'r> {
         let line_tier = self.syn.tier == Tier::LineOnly;
         while p < limit {
             if self.flags == 0 {
+                while p < limit && matches!(buf[p], b' ' | b'\t') {
+                    p += 1;
+                }
+                if p >= limit {
+                    break;
+                }
                 let b = buf[p];
                 if b == b'\n' {
                     sink.line(LineClass::Blank);
@@ -277,7 +327,7 @@ impl<'r> Core<'r> {
 
     // ---- tier 2 ---------------------------------------------------------------------------
 
-    fn run_full<S: Sink>(
+    fn run_full<const SCALAR: bool, S: Sink>(
         &mut self,
         buf: &[u8],
         mut p: usize,
@@ -293,7 +343,7 @@ impl<'r> Core<'r> {
                 Mode::Code => {
                     let set = self.set;
                     if self.flags & CODE == 0 {
-                        // Leading whitespace: the first other plain byte makes a code line.
+                        // First plain non-whitespace byte makes a code line.
                         while p < limit && !set[buf[p] as usize] {
                             let b = buf[p];
                             p += 1;
@@ -304,8 +354,14 @@ impl<'r> Core<'r> {
                         }
                     }
                     if self.flags & CODE != 0 {
-                        // The line is code: only `set` bytes matter until the next decision.
-                        p += self.matcher.find(&buf[p..limit], set).unwrap_or(limit - p);
+                        // The line is code: only `matcher` bytes matter until the next decision.
+                        let rest = &buf[p..limit];
+                        let hit = if SCALAR {
+                            rest.iter().position(|&b| set[b as usize])
+                        } else {
+                            self.matcher.find(rest, set)
+                        };
+                        p += hit.unwrap_or(rest.len());
                     }
                     if p >= limit {
                         break;
@@ -343,13 +399,12 @@ impl<'r> Core<'r> {
                 },
                 Mode::Block { idx, depth, doc } => {
                     let (open, close) = self.syn.block()[idx as usize];
-                    let (o, c) = (open.as_bytes(), close.as_bytes());
                     let bits = if doc { COMMENT | DOC } else { COMMENT };
                     let rest = &buf[p..];
                     let found = if self.syn.nested {
-                        memchr3(c[0], o[0], b'\n', rest)
+                        memchr3(close.first(), open.first(), b'\n', rest)
                     } else {
-                        memchr2(c[0], b'\n', rest)
+                        memchr2(close.first(), b'\n', rest)
                     };
                     let f = found.map_or(end, |i| p + i);
                     self.mark(buf, p, f, bits);
@@ -363,9 +418,9 @@ impl<'r> Core<'r> {
                         if let Some(enter) = self.newline(sink, p) {
                             return (p, Some(enter));
                         }
-                    } else if w.starts_with(c) {
+                    } else if close.matches(w) {
                         self.flags |= bits;
-                        p += c.len();
+                        p += close.len();
                         self.mode = if depth <= 1 {
                             Mode::Code
                         } else {
@@ -375,9 +430,9 @@ impl<'r> Core<'r> {
                                 doc,
                             }
                         };
-                    } else if self.syn.nested && w.starts_with(o) {
+                    } else if self.syn.nested && open.matches(w) {
                         self.flags |= bits;
-                        p += o.len();
+                        p += open.len();
                         self.mode = Mode::Block {
                             idx,
                             depth: depth.saturating_add(1),
@@ -511,10 +566,13 @@ impl<'r> Core<'r> {
                     }
                 }
                 Mode::Template => {
-                    let f = buf[p..]
-                        .iter()
-                        .position(|&b| matches!(b, b'`' | b'\\' | b'$' | b'\n'))
-                        .map_or(end, |i| p + i);
+                    let rest = &buf[p..];
+                    let hit = if SCALAR {
+                        rest.iter().position(|&b| TEMPLATE_SET[b as usize])
+                    } else {
+                        TEMPLATE_MATCHER.find(rest, &TEMPLATE_SET)
+                    };
+                    let f = hit.map_or(end, |i| p + i);
                     self.mark(buf, p, f, CODE);
                     p = f;
                     if p >= limit {
@@ -539,6 +597,9 @@ impl<'r> Core<'r> {
                                 if (self.tpl_n as usize) < TEMPLATE_DEPTH {
                                     self.tpl[self.tpl_n as usize] = self.brace;
                                     self.tpl_n += 1;
+                                    if self.outer_template && self.tpl_n == 1 {
+                                        self.matcher = self.syn.code_matcher(false);
+                                    }
                                 }
                                 self.brace = self.brace.saturating_add(1);
                                 self.mode = Mode::Code;
@@ -676,19 +737,21 @@ impl<'r> Core<'r> {
     }
 
     /// Longest line-comment marker at the start of `w`: `(len, is_doc)`.
+    #[inline]
     fn line_marker(&self, w: &[u8]) -> Option<(usize, bool)> {
         let len = self
             .syn
             .line()
             .iter()
-            .filter(|m| w.starts_with(m.as_bytes()))
+            .filter(|m| m.matches(w))
             .map(Marker::len)
             .max()?;
         // A doc marker followed by its own last byte (`////`) is a plain comment.
-        let doc = self.syn.doc_line().iter().any(|d| {
-            let d = d.as_bytes();
-            w.starts_with(d) && w.get(d.len()) != d.last()
-        });
+        let doc = self
+            .syn
+            .doc_line()
+            .iter()
+            .any(|d| d.matches(w) && w.get(d.len()) != Some(&d.last_byte()));
         Some((len, doc))
     }
 
@@ -736,7 +799,7 @@ impl<'r> Core<'r> {
             .lookup_name(key)
             .or_else(|| match self.reg.lookup_ext(key)? {
                 crate::lang::ExtHit::One(id) => Some(LangId(id)),
-                crate::lang::ExtHit::Ambiguous(c) => Some(LangId(c[0])),
+                crate::lang::ExtHit::Ambiguous(c, _) => Some(LangId(c[0])),
             })
     }
 
@@ -760,40 +823,80 @@ impl<'r> Core<'r> {
         }
 
         // Comments: longest marker wins (`--[[` over `--`); line markers carry quirks.
-        let line_ok = !(syn.has(Q_COMMENT_AT_LINE_START) && self.flags & CODE != 0)
-            && !(syn.has(Q_HASH_NEEDS_SPACE) && p > 0 && !is_ws(buf[p - 1]))
-            && !(syn.has(Q_PHP_ATTR) && w.starts_with(b"#["));
-        let line = if line_ok { self.line_marker(w) } else { None };
-        let block = syn
-            .block()
-            .iter()
-            .enumerate()
-            .filter(|(_, (o, _))| w.starts_with(o.as_bytes()))
-            .max_by_key(|(_, (o, _))| o.len());
-        match (line, block) {
-            (Some((ll, doc)), b) if b.is_none_or(|(_, (o, _))| o.len() <= ll) => {
-                self.flags |= if doc { COMMENT | DOC } else { COMMENT };
-                self.mode = Mode::LineComment;
-                return Step::To(p + ll);
+        let openers = syn.openers[b as usize];
+        if openers & (OPEN_LINE | OPEN_BLOCK) != 0 {
+            let line_ok = openers & OPEN_LINE != 0
+                && !(syn.has(Q_COMMENT_AT_LINE_START) && self.flags & CODE != 0)
+                && !(syn.has(Q_HASH_NEEDS_SPACE) && p > 0 && !is_ws(buf[p - 1]))
+                && !(syn.has(Q_PHP_ATTR) && w.starts_with(b"#["));
+            let line = if line_ok { self.line_marker(w) } else { None };
+            let block = (openers & OPEN_BLOCK != 0)
+                .then(|| {
+                    syn.block()
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (o, _))| o.matches(w))
+                        .max_by_key(|(_, (o, _))| o.len())
+                })
+                .flatten();
+            match (line, block) {
+                (Some((ll, doc)), b) if b.is_none_or(|(_, (o, _))| o.len() <= ll) => {
+                    self.flags |= if doc { COMMENT | DOC } else { COMMENT };
+                    self.mode = Mode::LineComment;
+                    return Step::To(p + ll);
+                }
+                (_, Some((idx, (o, c)))) => {
+                    let ol = o.len();
+                    // `/**/` is an empty comment, not a doc comment.
+                    let empty = c.matches(&w[ol..]);
+                    let doc = !empty
+                        && syn
+                            .doc_block()
+                            .iter()
+                            .any(|d| d.matches(w) && w.get(d.len()) != Some(&d.last_byte()));
+                    self.flags |= if doc { COMMENT | DOC } else { COMMENT };
+                    self.mode = Mode::Block {
+                        idx: idx as u8,
+                        depth: 1,
+                        doc,
+                    };
+                    return Step::To(p + ol);
+                }
+                _ => {}
             }
-            (_, Some((idx, (o, c)))) => {
-                let ol = o.len();
-                // `/**/` is an empty comment, not a doc comment.
-                let empty = w[ol..].starts_with(c.as_bytes());
-                let doc = !empty
-                    && syn.doc_block().iter().any(|d| {
-                        let d = d.as_bytes();
-                        w.starts_with(d) && w.get(d.len()) != d.last()
-                    });
-                self.flags |= if doc { COMMENT | DOC } else { COMMENT };
-                self.mode = Mode::Block {
-                    idx: idx as u8,
-                    depth: 1,
-                    doc,
-                };
-                return Step::To(p + ol);
+        }
+
+        // Built-in raw prefixes are ordinary code until the first hash or
+        // quote. Looking back one byte keeps Rust's full opener in the
+        // original lookahead window even when a stream splits the hash run.
+        let fast_raw = syn.builtin && !self.cx;
+        if fast_raw {
+            if matches!(b, b'#' | b'"')
+                && syn.has(Q_RUST_RAW)
+                && p > 0
+                && buf[p - 1] == b'r'
+                && let Some(n) = rust_raw_open(buf, p - 1, window(buf, p - 1), &mut self.mode)
+            {
+                self.flags |= CODE;
+                return Step::To(p - 1 + n);
             }
-            _ => {}
+            if b == b'"' {
+                if syn.has(Q_CPP_RAW)
+                    && p > 0
+                    && buf[p - 1] == b'R'
+                    && let Some(n) = cpp_raw_open(buf, p - 1, window(buf, p - 1), &mut self.mode)
+                {
+                    self.flags |= CODE;
+                    return Step::To(p - 1 + n);
+                }
+                if syn.has(Q_CSHARP_VERBATIM)
+                    && (buf[..p].ends_with(b"@") || buf[..p].ends_with(b"@$"))
+                {
+                    self.flags |= CODE;
+                    self.mode = Mode::Verbatim;
+                    return Step::To(p + 1);
+                }
+            }
         }
 
         if syn.has(Q_ELIXIR_DOC)
@@ -804,10 +907,11 @@ impl<'r> Core<'r> {
         {
             self.flags |= COMMENT | DOC;
             self.mode = Mode::Triple { q: b'"', doc: true };
+            self.skipped_line_break |= memchr(b'\n', &w[..n]).is_some();
             return Step::To(p + n);
         }
 
-        if syn.triple().contains(&b) && w.starts_with(&[b, b, b]) {
+        if openers & OPEN_TRIPLE != 0 && w.starts_with(&[b, b, b]) {
             let doc = self.docstrings
                 && syn.has(Q_PYTHON_DOC)
                 && self.depth == 0
@@ -820,12 +924,12 @@ impl<'r> Core<'r> {
             self.mode = Mode::Triple { q: b, doc };
             return Step::To(p + 3);
         }
-        if syn.quotes().contains(&b) {
+        if openers & OPEN_QUOTE != 0 {
             self.flags |= CODE;
             self.mode = Mode::Str { q: b, raw: false };
             return Step::To(p + 1);
         }
-        if syn.raw().contains(&b) {
+        if openers & OPEN_RAW != 0 {
             self.flags |= CODE;
             self.mode = Mode::Str { q: b, raw: true };
             return Step::To(p + 1);
@@ -841,19 +945,19 @@ impl<'r> Core<'r> {
                 self.mode = Mode::Template;
                 return Step::To(p + 1);
             }
-            b'r' if syn.has(Q_RUST_RAW) => {
+            b'r' if !fast_raw && syn.has(Q_RUST_RAW) => {
                 if let Some(n) = rust_raw_open(buf, p, w, &mut self.mode) {
                     self.flags |= CODE;
                     return Step::To(p + n);
                 }
             }
-            b'R' if syn.has(Q_CPP_RAW) => {
+            b'R' if !fast_raw && syn.has(Q_CPP_RAW) => {
                 if let Some(n) = cpp_raw_open(buf, p, w, &mut self.mode) {
                     self.flags |= CODE;
                     return Step::To(p + n);
                 }
             }
-            b'@' if syn.has(Q_CSHARP_VERBATIM) => {
+            b'@' if !fast_raw && syn.has(Q_CSHARP_VERBATIM) => {
                 let n = if w.get(1) == Some(&b'"') {
                     2
                 } else if w.get(1) == Some(&b'$') && w.get(2) == Some(&b'"') {
@@ -918,7 +1022,7 @@ impl<'r> Core<'r> {
     }
 
     fn bracket(&mut self, b: u8) {
-        if self.syn.has(Q_TEMPLATE) {
+        if self.syn.has(Q_TEMPLATE) && (!self.outer_template || self.tpl_n > 0) {
             match b {
                 b'{' => self.brace = self.brace.saturating_add(1),
                 b'}' => {
@@ -926,6 +1030,9 @@ impl<'r> Core<'r> {
                     if n > 0 && self.brace == self.tpl[n - 1] + 1 {
                         self.tpl_n -= 1;
                         self.mode = Mode::Template;
+                        if self.outer_template && self.tpl_n == 0 {
+                            self.matcher = self.syn.outer_code_matcher();
+                        }
                     }
                     self.brace = self.brace.saturating_sub(1);
                 }
@@ -953,6 +1060,7 @@ impl<'r> Core<'r> {
             Some(&c) if c != b'\'' && c != b'\n' => {
                 let n = utf8_len(c);
                 if w.get(1 + n) == Some(&b'\'') {
+                    self.skipped_line_break |= n > 1 && w[2..=n].contains(&b'\n');
                     p + 2 + n
                 } else {
                     p + 1

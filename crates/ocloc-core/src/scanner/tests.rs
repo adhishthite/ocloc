@@ -568,3 +568,153 @@ fn streaming_huge_newline_free_input_uses_constant_memory() {
         assert_eq!(r.bytes, fed as u64);
     }
 }
+
+#[test]
+fn raw_and_template_triggers_match_scalar_and_streaming_at_buffer_boundary() {
+    let rust_cases = [
+        "r\"text \\\"\n// comment after raw quote\n",
+        "r#\"text \"\n// raw body\n\"#\n// comment\n",
+        "br#\"text \"\n// raw body\n\"#\n// comment\n",
+        "cr#\"text \"\n// raw body\n\"#\n// comment\n",
+        "r##\"text \"#\n// raw body\n\"##\n// comment\n",
+        "foo_r\"text \\\"\n// regular string body\n\"\n// comment\n",
+        "ifr\"text\"\n// malformed prefix with a legacy complexity count\n",
+    ];
+    let cpp_cases = [
+        "R\"(text \"\n// raw body\n)\"\n// comment\n",
+        "R\"delim(text \"\n// raw body\n)delim\"\n// comment\n",
+        "u8R\"(text \"\n// raw body\n)\"\n// comment\n",
+        "LR\"(text \"\n// raw body\n)\"\n// comment\n",
+        "fooR\"(text \"\n// ordinary comment\n",
+        "ifR\"(text \"\n// malformed prefix with a legacy complexity count\n",
+    ];
+    let csharp_cases = [
+        "@\"text \"\"\n// verbatim body\n\"\n// comment\n",
+        "$@\"text \"\"\n// verbatim body\n\"\n// comment\n",
+        "@$\"text \"\"\n// verbatim body\n\"\n// comment\n",
+    ];
+    let template = [
+        "} } { `a ${ { b: `c ${d}` } /* inline */\n// interpolation comment\n } e\n// template text`\n// comment\n",
+    ];
+    let check = |lang, src: &str, offset: isize| {
+        let start = (STREAM_BUF - LA).checked_add_signed(offset).unwrap();
+        let mut data = vec![b' '; start];
+        data.extend_from_slice(src.as_bytes());
+        data.extend_from_slice(b"// trailing comment\n");
+        for complexity in [false, true] {
+            let o = ScanOptions {
+                compute_complexity: complexity,
+                compute_tokens: true,
+                ..opts()
+            };
+            let (whole, expected_lines) = crate::scan_lines(reg(), lang, &data, &o);
+            let mut scalar = Core::new(reg(), reg().syntax(lang), true, false, complexity);
+            let mut out = Out {
+                counts: Counts::default(),
+                children: SmallVec::new(),
+                lines: Some(Vec::new()),
+                split: false,
+            };
+            let (pos, enter) =
+                scalar.run_with_search::<true, _>(&data, 0, data.len(), &mut ParentSink(&mut out));
+            assert_eq!(pos, data.len());
+            assert!(enter.is_none());
+            assert_eq!(
+                out.lines.unwrap(),
+                expected_lines,
+                "{lang:?} {src:?} {offset}"
+            );
+            assert_eq!(out.counts, whole.counts);
+            assert_eq!(scalar.complexity, whole.complexity);
+            for chunk in [1, 3, 7, 16, 64] {
+                let mut scanner = StreamingScanner::new(reg(), lang, o);
+                for bytes in data.chunks(chunk) {
+                    scanner.feed(bytes);
+                }
+                assert_eq!(scanner.finish(), whole, "{lang:?} {src:?} {offset} {chunk}");
+            }
+        }
+    };
+
+    for (lang, cases) in [
+        (RUST, &rust_cases[..]),
+        (CPP, &cpp_cases[..]),
+        (CSHARP, &csharp_cases[..]),
+        (JAVASCRIPT, &template[..]),
+        (TYPESCRIPT, &template[..]),
+    ] {
+        for src in cases {
+            for offset in [-4, -1, 0, 1] {
+                check(lang, src, offset);
+            }
+        }
+    }
+    for hashes in [31, 32, 33, W - 2, W - 1] {
+        let hash = "#".repeat(hashes);
+        let src = format!("r{hash}\"start \"\n// body\n\"{hash}\n// comment\n");
+        check(RUST, &src, -1);
+    }
+}
+
+#[test]
+fn template_scanner_preserves_saturating_brace_depth() {
+    let template = "`a ${{x} y\n// code`\n";
+    let shallow = "{".repeat(100) + template;
+    let src = "{".repeat(u16::MAX as usize - 1) + template;
+    // The inner brace saturates the depth, so the first closing brace ends the interpolation.
+    assert_eq!(gutter(JAVASCRIPT, &shallow), "C/");
+    assert_eq!(gutter(JAVASCRIPT, &src), "CC");
+    let whole = crate::scan_bytes(reg(), JAVASCRIPT, src.as_bytes(), &opts());
+    assert_eq!(
+        stream(JAVASCRIPT, &[src.as_bytes()], STREAM_BUF, opts()),
+        whole
+    );
+}
+
+#[test]
+fn overlay_openers_still_take_precedence_over_lexer_quirks() {
+    let registry = Registry::with_user_toml(
+        r##"
+[[language]]
+name = "Overlay"
+extensions = ["example"]
+line_comments = [" #"]
+block_comments = [['r"', "END"]]
+strings = ['"']
+quirks = ["rust_raw"]
+"##,
+    )
+    .unwrap();
+    let lang = registry
+        .detect(std::path::Path::new("a.example"), b"")
+        .unwrap();
+    let data = b" # comment\nr\"first\nsecond\nEND\n";
+    let (_, lines) = crate::scan_lines(&registry, lang, data, &opts());
+    assert_eq!(lines, [LineClass::Comment; 4]);
+}
+
+#[test]
+fn prechecked_text_retains_encoding_and_minification_rules() {
+    for ending in ["", "\n", "\r\n"] {
+        for len in [127, 128, 253, 254, 255, 256, 257, 16_383, 16_384, 16_385] {
+            let src = format!("{}{}", "x".repeat(len), ending);
+            let bom = [b"\xef\xbb\xbf", src.as_bytes()].concat();
+            for data in [utf16(&src, false), utf16(&src, true), src.into_bytes(), bom] {
+                let report = crate::scan_bytes(reg(), JAVASCRIPT, &data, &opts());
+                assert_eq!(
+                    crate::scan_text_bytes(reg(), JAVASCRIPT, &data, &opts(), true),
+                    report
+                );
+                assert!(
+                    !crate::scan_text_bytes(reg(), JAVASCRIPT, &data, &opts(), false).is_minified
+                );
+            }
+        }
+    }
+    // The legacy char-literal heuristic can consume an LF in malformed UTF-8.
+    let mut malformed = b"'\xe2\nx'".to_vec();
+    malformed.resize(508, b'x');
+    let report = crate::scan_bytes(reg(), RUST, &malformed, &opts());
+    assert_eq!(report.counts.lines(), 1);
+    assert!(!report.is_minified);
+}
