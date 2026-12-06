@@ -1,31 +1,31 @@
-# ocloc v2.0 — Launch & PR Kit
+# ocloc — Launch & PR Kit
 
-Positioning: **Bold, verifiable category leader across 3 pillars** — the **fastest** Rust LOC CLI (and fastest overall on `ripgrep` & `cpython`, tied at the top on 53.8K-file `elasticsearch` with 8×–22× lower RAM\*), pure-Rust Git churn & CI gates (3.3×–5.6× faster than `git diff`), and 100M+ tokens/sec LLM context budgeting.
+Positioning: **Measure any codebase in milliseconds.** Ground-up product launch built on verifiable receipts: **faster than `scc` and `tokei` in 35 of 35 real-world benchmark runs** across Linux x86_64 and macOS arm64, **up to 19×–23× less peak RAM** (**≤ 8.9 MiB** on 2-vCPU CI runners), **3.3×–5.6× faster than `git diff --numstat -M`** with CI exit-code gates, and **100M+ tokens/sec** LLM context budgeting — all in one pure-Rust binary with zero C or OpenSSL dependencies.
 
-Tone rule across every channel: **confident and sharp, backed by receipts**. Claim "#1 / fastest" where the benchmarks prove it, put the honest asterisk (`*` `scc` edges out wall time by 50 ms on 53.8K-file `elasticsearch` while using 8× more RAM) right in the open, and skip empty buzzwords like *"revolutionary"* or *"game-changer"*.
+Tone rule across every channel: **precise, confident, backed by receipts**. Never use empty superlatives (*"revolutionary"*, *"game-changer"*, *"unmistakably #1"*), always attach the platform qualifier to every benchmark number, and state trade-offs upfront.
 
 ---
 
 ## Pre-Flight Checklist (Before Posting Anywhere)
 
-- [x] GitHub repo description, homepage (`https://crates.io/crates/ocloc`), and 12 topics updated
-- [x] `v2.0.0` GitHub Release notes published (all 5 platform binaries + `SHA256SUMS.txt` attached)
-- [x] `crates.io` packages live (`ocloc`, `ocloc-core`, `ocloc-git` v2.0.0)
-- [x] Visual assets generated in `assets/` (`social-preview.png`, `benchmarks.png`, `demo-showcase.png`)
+- [x] GitHub repo description, homepage, and topics updated
+- [x] GitHub Releases live with prebuilt binaries for macOS (`arm64`, `x86_64`), Linux (`x86_64`, `arm64`), and Windows (`x86_64`) + `SHA256SUMS.txt`
+- [x] `crates.io` packages live (`ocloc`, `ocloc-core`, `ocloc-git`) with `[package.metadata.binstall]`
+- [x] Light + dark precision-instrument assets generated in `assets/` (`social-preview.png`, `benchmarks.png`, `benchmarks-dark.png`, `demo-showcase.png`, `demo-showcase-dark.png`)
 - [ ] **Manual 10-second step**: Upload `assets/social-preview.png` (`1280×640`) at **GitHub Repo → Settings → General → Social preview → Edit → Upload an image**
-- [ ] Push README + `assets/` + `Cargo.toml` changes to `main` so README images render live on GitHub (and verify `raw.githubusercontent.com` URLs load)
+- [ ] Push updated README + `assets/` + `documentation/` to `main` so light/dark `<picture>` graphics render live on GitHub
 - [ ] Smoke-test install on a clean shell: `brew tap adhishthite/ocloc && brew install ocloc` and `cargo install ocloc`
 
 ---
 
 ## Recommended Launch Rollout Schedule
 
-Spreading posts over 4–5 days prevents cross-posting fatigue and lets early GitHub stars + feedback sharpen later posts:
+Spreading posts over 4–5 days avoids cross-posting fatigue and lets early GitHub stars + feedback sharpen later posts:
 
 | Day | Channel | Asset to Attach | Best Timing (US / EU overlap) |
 |---|---|---|---|
-| **Day 1 (Tue/Wed)** | **Show HN** + **X / Bluesky** thread | `benchmarks.png` + `demo-showcase.png` | 13:30–15:00 UTC (9:30–11:00 AM ET) |
-| **Day 2 (Wed/Thu)** | **`r/rust`** (architecture focus) + **`r/commandline`** (workflow focus) | `demo-showcase.png` (r/commandline), text post (r/rust) | 14:00–16:00 UTC |
+| **Day 1 (Tue/Wed)** | **Show HN** + **X / Bluesky** thread | `social-preview.png` + `benchmarks.png` | 13:30–15:00 UTC (9:30–11:00 AM ET) |
+| **Day 2 (Wed/Thu)** | **`r/rust`** (architecture focus) + **`r/commandline`** (workflow focus) | `demo-showcase.png` (`r/commandline`), text post (`r/rust`) | 14:00–16:00 UTC |
 | **Day 3 (Thu/Fri)** | **Long-form blog post** (personal blog / Dev.to) + **Lobste.rs** + **LinkedIn** | `benchmarks.png` + `demo-showcase.png` | 13:00–15:00 UTC |
 | **Day 4–5** | **This Week in Rust** PR + **`r/LocalLLaMA` / `r/ClaudeAI`** + `awesome-*` PRs | `demo-showcase.png` | Before Monday TWiR editorial freeze |
 
@@ -35,185 +35,191 @@ Spreading posts over 4–5 days prevents cross-posting fatigue and lets early Gi
 
 **Submission URL:** `https://github.com/adhishthite/ocloc`
 
-### Title Options (all under HN's 80-character limit)
+### Title Options (all under HN's 80-character limit, no superlatives)
 
-1. *(Recommended — bold & verifiable)*
-   > `Show HN: ocloc v2 – The fastest* LOC, Git churn, and LLM token CLI in pure Rust` *(79 chars)*
-2. *(Numbers-forward)*
-   > `Show HN: ocloc v2 – Fastest Rust LOC CLI (2.2× tokei, 13.8 MiB RAM) + Git churn` *(79 chars)*
-3. *(3-pillar hook)*
-   > `Show HN: ocloc v2 – Fastest* LOC counter, pure-Rust Git churn, LLM token budgets` *(80 chars)*
+1. *(Recommended — crisp, HN-native, 72 chars)*
+   > `Show HN: ocloc – LOC, Git churn and LLM token budgets in one Rust binary`
+2. *(Benchmark-anchored, 78 chars)*
+   > `Show HN: ocloc – Pure-Rust LOC, Git churn, and LLM token CLI (35/35 vs scc/tokei)`
+3. *(Problem-first, 77 chars)*
+   > `Show HN: ocloc – Measure codebases, CI PR churn gates, and LLM token budgets`
 
 ### Author's First Comment (post immediately after submitting)
 
-> Hi HN — I'm the author of `ocloc` ("oh-clock"). I just shipped v2.0.0, a ground-up rewrite into a 3-crate pure-Rust workspace (`ocloc-core`, `ocloc-git`, `ocloc`) with zero C or OpenSSL dependencies.
+> Hi HN — I built `ocloc` ("oh-clock"), a pure-Rust CLI (3 crates: `ocloc-core`, `ocloc-git`, `ocloc`, zero C/OpenSSL dependencies) that measures lines of code across 196 languages, computes read-only Git PR churn and CI gates, and estimates LLM token budgets in one native binary.
 >
-> First, addressing the asterisk upfront: on Apple M1 Pro (strictly serial interleaved warm cache), `ocloc` is **fastest overall** on `ripgrep` (11.2 ms) and `cpython` (92.6 ms), **fastest pure-Rust LOC CLI across the board** (1.24×–2.18× faster than `tokei 15.0`), and **3.3×–5.6× faster than native `git diff --numstat -M`** on 500-file diffs. On 53.8K-file `elasticsearch`, `scc 4.1` edges us out by ~50 ms (1.24s vs 1.29s / 1.33s `--all`) while using **8× more RAM** (110.6 MiB vs `ocloc`'s 13.8 MiB). That speed + memory envelope is what we optimized for.
+> I built it because I kept stitching together three separate tools in every repo:
+> 1. A LOC counter whose totals got swamped by `Cargo.lock`, `package-lock.json`, `vendor/`, protobuf outputs, and minified JS bundles.
+> 2. Ad-hoc `git diff --numstat` scripts in CI that treat 400 lines of comments or lockfile churn the same as 400 lines of logic.
+> 3. Manual guesswork to see which subdirectories or PR changes actually fit inside a 64K / 200K LLM context window.
 >
-> I originally built v0.x as a quick `cloc` alternative, then realized I kept bolting on two other scripts in every repo: one to measure real code churn in PRs (ignoring comments, lockfiles, and reformatting) and another to estimate whether a directory or diff fits into an LLM context window. v2 combines all three on top of one lexical scanner:
+> **Benchmarks & methodology (35 / 35 sweep across Linux and macOS)**
+> Every run below is the median of 5 strictly serial, interleaved, rotated warm-cache rounds on fresh `--depth 1` clones (`ocloc 2.1.0` vs `scc 4.1.0` and `tokei 15.0.0`, Peak RSS via `/usr/bin/time`):
 >
-> **1. Fast, low-memory LOC scanning (196 languages)**
-> - `languages.toml` compiles at build time (`build.rs`) into static `.rodata` tables, PHF maps, and precomputed SIMD nibble lookup tables (`const fn Syntax::build`).
-> - A 3-tier byte-level scanner dispatches plain formats (JSON/CSV) to `memchr`, line-comment-only formats to a fast prefix check, and full languages to a state machine using 32-byte unrolled NEON (`vqtbl1q_u8`) / AVX2 & SSSE3 (`pshufb`) exact nibble-LUTs. `scanner/simd.rs` is the only file allowing `unsafe` in the workspace and is differentially tested against the scalar reference across all 196 language trigger sets.
-> - Files ≤ 1 MiB reuse a worker buffer; files > 1 MiB switch to a 64 KiB `StreamingScanner` with O(1) memory. A 50 MB single-line minified JS file scans in 45.8 ms using 3.77 MiB RSS.
-> - On `elastic/elasticsearch` (53.8K files, 9.64M lines, 805 MB on disk, Apple M1 Pro, strictly serial warm cache): `ocloc` finishes in 1.29s (1.33s with `--all`) using **13.8 MiB RAM**, compared to `tokei 15.0` (1.61s, 94.1 MiB), `scc 4.1` (1.24s, 110.6 MiB), and `cloc 2.12` (110.9s, 308.5 MiB). On `python/cpython` (3.13M lines), `ocloc --all` runs in 92.6 ms vs `scc` 118.4 ms and `tokei` 202.1 ms.
-> - By default, `ocloc` classifies files into `Source / Test / Docs / Config / Generated / Vendored / Minified` and moves generated/vendored/minified bloat into a visible footer instead of inflating totals (`--all` includes them, matching `scc` within 0.05%–0.06%).
+> - **Linux x86_64 (8-vCPU / 16 GiB, 16 repos):** 16 / 16 sweep — median **3.23× faster & 6.8× less RAM than `scc`**, **4.35× faster & 3.8× less RAM than `tokei`**. `torvalds/linux` (85.3K files) finishes in **235.8 ms / 13.3 MiB RAM** (vs `scc` 824 ms / 258 MiB, `tokei` 1.08 s / 170 MiB). `llvm/llvm-project` (169.6K files) finishes in **417.1 ms / 15.3 MiB** (vs `scc` 1.84 s / 188 MiB, `tokei` 1.38 s / 183 MiB). `microsoft/TypeScript` runs in **75.3 ms** (15.9× faster than `tokei`).
+> - **Linux x86_64 (2-vCPU / 4 GiB CI runners, 8 repos):** 8 / 8 sweep — **Peak RSS ≤ 8.9 MiB on every single repo**, including `torvalds/linux` (**907 ms / 8.5 MiB**) and `llvm/llvm-project` (**1.52 s / 8.9 MiB** — 17.9× less RAM than `scc`).
+> - **macOS arm64 (Apple M1 Pro, APFS, 11 repos):** 11 / 11 sweep — **1.30×–6.75× faster than `scc`**, **1.19×–5.71× faster than `tokei`**. `torvalds/linux` finishes in **698 ms / 27.1 MiB** (vs `tokei` 2.42 s / 620.4 MiB — 22.9× less RAM). `llvm/llvm-project` runs in **1.20 s / 39.7 MiB** (vs `scc` 4.23 s / 208 MiB).
+> - **Git diff (Apple M1 Pro):** 500-file diffs (100A/200M/100D/100R edited renames) run in **29.2 ms** vs `git diff --numstat -M` **163.6 ms** (**5.60× faster**; **3.26×** on exact renames).
 >
-> **2. Pure-Rust Git churn, history, hotspots & CI gates (`gix` + `imara-diff`)**
-> - 100% read-only (never writes loose objects to `.git/objects`, never shells out to `git`, works on bare repos and annotated tags).
-> - Two-pass rename detection (exact OID map + bounded line-hash inverted index) + parallel Rayon workers + `imara-diff` Histogram alignment track physical churn, net delta, and lexical reclassifications (code ↔ comment).
-> - On 500-file diffs with 100 edited renames, `ocloc diff` runs in 29.2 ms vs 163.6 ms for `git diff --numstat -M` (5.6× faster), and supports CI threshold exit code `2` (`--max-code-added`, `--max-code-churn`, `--min-test-ratio`, `--format github`).
-> - Also includes `ocloc compare`, `ocloc --rev`, OID-memoized `ocloc history`, and rename-tracking `ocloc hotspots`.
+> **Honest notes upfront:**
+> - On small macOS repos like `ripgrep` (178 files), the lead over `tokei` is modest (13.5 ms vs 16.0 ms, 1.19×) because process startup dominates.
+> - By default `ocloc` separates `Generated`, `Vendored`, and `Minified` files into a visible footer instead of inflating totals. Pass `--all` to include them (totals match `scc` within 0.05%–0.06% on `cpython` and `elasticsearch`).
+> - On macOS inside a Git work tree, unmodified tracked files are read via `pread` from `.git/objects/pack` (stat-validated like `git status`, plus strict `.gitattributes`/config/racy-git/permission guards) because per-file `open()` serializes in APFS (~20 µs/call). On Linux, `openat` + warm page cache beats zlib inflation, so pack reads are off by default (`OCLOC_GIT_OBJECTS=0|1` toggles it, and both paths produce bit-identical JSON).
 >
-> **3. LLM context budgeting & codebase auditing**
-> - Single-pass `--tokens` estimator runs at 100M+ tokens/sec (opt-in exact OpenAI `o200k`/`cl100k` BPE behind `--features tokens-exact`).
-> - `ocloc context --merge-base origin/main --budget 64k` packs the highest-priority changed + source files into a token budget (measuring actual serialized payload framing and reporting why omitted files didn't fit).
-> - `ocloc brief` outputs a <2K-token repo briefing; `ocloc tree` gives a proportional Unicode bar explorer; `ocloc explain file.rs` audits detection rules and line-by-line lexical classification.
+> **How the scanner stays fast and under ~15 MiB RAM:**
+> - `languages.toml` compiles at build time (`build.rs`) into static `.rodata` PHF tables and `const fn Syntax::build` SIMD nibble lookup tables (~3–4 ms cold launch).
+> - 3-tier scanner: `memchr` for plain formats, prefix-skip for line-comment formats, and a byte-level state machine using 32-byte unrolled NEON (`vqtbl1q_u8`) / AVX2 & SSSE3 (`pshufb`) exact nibble-LUTs (`scanner/simd.rs` is the only file allowing `unsafe` in the workspace, differentially tested against scalar across all 196 languages).
+> - Bounded inline work-stealing + Unix `openat` sibling descriptor cache (budgeted against `RLIMIT_NOFILE`) + 64 KiB O(1)-RAM streaming for files > 1 MiB (50 MB single-line minified JS scans in 45.8 ms using 3.77 MiB RSS).
 >
-> Install via `cargo install ocloc`, `brew tap adhishthite/ocloc && brew install ocloc`, or prebuilt binaries on GitHub Releases. Happy to answer questions on the SIMD scanner, `gix` edge cases, or benchmark methodology!
+> Install: `cargo install ocloc`, `cargo binstall ocloc`, `brew tap adhishthite/ocloc && brew install ocloc`, or GitHub Releases. Happy to dive into the SIMD nibble LUTs, APFS packfile validation, or `gix` edge cases!
 
 ### HN Tough-Question Cheat Sheet (Ready Replies)
 
-- **"Why is `scc` 50 ms faster on Elasticsearch?"**
-  `scc` is a seriously well-tuned Go tool and beats `ocloc` by ~4% on wall time on `elasticsearch` (1.24s vs 1.29s default / 1.33s `--all`). Where `ocloc` trades ~50 ms of wall time is keeping peak RSS at **13.8 MiB vs `scc`'s 110.6 MiB (8× lower)** by streaming large files in 64 KiB chunks and avoiding per-file allocations/GC heap growth, while being faster than `scc` on `ripgrep` (11.2 ms vs 16.0 ms) and `cpython` (92.6 ms vs 118.4 ms).
+- **"Isn't reading from `.git/objects/pack` on macOS cheating?"**
+  Fair question — and we explicitly disabled it on Linux (where `ocloc` still sweeps 16/16 8-vCPU repos by median **3.23× vs `scc` / 4.35× vs `tokei`** and 8/8 2-vCPU CI repos with `openat` alone!). On macOS APFS, `open()` takes ~20 µs and serializes in the kernel across threads; `git status` already proves a tracked file is unmodified from a single `lstat` against `.git/index`. We guard every edge case (racy-git, `.gitattributes` filters/ident/encodings across tracked, untracked, user, and system sources, `refs/replace`, reftable, untrusted repos, permission bits, size mismatches) and fall back to normal `open()` whenever anything is uncertain. Both `OCLOC_GIT_OBJECTS=0` and `=1` are tested for bit-identical JSON output.
+- **"What about non-Git directories or cold caches?"**
+  Outside a Git repo (or with `OCLOC_GIT_OBJECTS=0`), `ocloc` uses bounded inline work-stealing, cached `openat` directory descriptors, flat worker-local accumulators, and the 3-tier SIMD scanner — the exact path that swept all 24 Linux benchmark runs (16 8-vCPU + 8 2-vCPU CI) at 3×–4.4× median speedup and ≤ 8.9–18.6 MiB RAM. On a cold disk cache, storage bandwidth dominates all tools equally, though `ocloc`'s single-pass I/O and O(1) streaming still avoid extra stat/read syscalls and memory spikes.
 - **"Why not exact BPE tokens by default?"**
-  Running exact BPE over 100M+ tokens is an order of magnitude slower and embeds multi-megabyte vocabulary tables. For 95% of context budgeting ("is this directory 40K or 400K tokens?"), our single-pass calibrated estimator runs in the same lexical pass at 100M+ tok/s with zero extra memory. Whenever you need exact billing/hard-cap counts, `--features tokens-exact` enables `bpe-openai` (`o200k_base` / `cl100k_base`).
+  Running exact BPE across 100M+ tokens is an order of magnitude slower and embeds multi-megabyte vocabulary tables. For 95% of context budgeting ("is this folder 40K or 400K tokens?"), our single-pass estimator runs inline at 100M+ tok/s with zero extra memory. Whenever you need exact OpenAI billing/hard-cap counts, `--features tokens-exact` enables `bpe-openai` (`o200k_base` / `cl100k_base`).
 - **"Why is MSRV Rust 1.95?"**
-  Edition 2024 + `gix` 0.91 + modern stdlib features. Prebuilt binaries for macOS/Linux (x86_64 + arm64) and Windows are published on every release so users on older distro toolchains don't need to compile from source.
+  Edition 2024 + `gix` 0.91 + modern stdlib features. Prebuilt binaries for macOS/Linux (x86_64 + arm64) and Windows are published on every release (and `cargo binstall ocloc` grabs them automatically) so users on older distro toolchains don't need to compile from source.
 - **"How do you handle tricky comments/strings (Python docstrings, raw strings, nested block comments, `// /*`)?"**
-  The Tier 2 scanner is a proper byte-level state machine, not line regexes. Strings (`"**/*.{}"`) and line comments (`// /*`) never poison block-comment state; Rust/Kotlin/Swift/Haskell nested block comments track nesting depth; Python/Elixir statement-position triple-quoted strings count as `comment` (plus `doc` sub-count) while assigned triple-quoted strings count as `code` (override with `--docstrings=code`). And if any file ever looks surprising, `ocloc explain <file>` prints the exact classification of every single line.
+  Tier 2 is a byte-level state machine, not line regexes. Strings (`"**/*.{}"`) and line comments (`// /*`) never poison block-comment state; Rust/Kotlin/Swift/Haskell nested block comments track nesting depth; Python/Elixir statement-position triple-quoted strings count as `comment` while assigned ones count as `code` (`--docstrings=code` overrides). Run `ocloc explain <file>` to inspect every line's classification.
 
 ---
 
 ## 2. Reddit — `r/rust`
 
 **Title:**
-> `ocloc v2.0: The fastest Rust LOC counter (2.18× tokei, 13.8 MiB RAM on 54K files), pure-Rust Git churn (gix), and LLM token CLI`
+> `ocloc: Pure-Rust LOC, Git churn & LLM token CLI — beats scc and tokei in 35/35 runs (≤15 MiB RAM on Linux kernel & LLVM)`
 
 **Body:**
 
-I just released **ocloc v2.0.0** ([GitHub](https://github.com/adhishthite/ocloc) · [crates.io](https://crates.io/crates/ocloc)), a full rewrite of my Rust lines-of-code CLI into a 3-crate pure-Rust workspace (`ocloc-core`, `ocloc-git`, `ocloc`) with zero C/OpenSSL dependencies.
+I'm sharing **`ocloc`** ([GitHub](https://github.com/adhishthite/ocloc) · [crates.io](https://crates.io/crates/ocloc)), a 3-crate pure-Rust CLI and library workspace (`ocloc-core`, `ocloc-git`, `ocloc`) with zero C or OpenSSL dependencies that combines 196-language LOC counting, read-only Git churn/CI gates, and LLM token budgeting.
 
-### Architecture highlights (the fun Rust parts)
+### The fun Rust architecture bits
 
-- **Zero-runtime-parsing language registry (`ocloc-core/build.rs`)**: All 196 built-in languages live in `languages.toml`. `build.rs` validates extension/filename/shebang collisions at compile time and emits static PHF maps plus `const fn Syntax::build(...)` tables — including precomputed SIMD nibble LUTs baked directly into `.rodata` (~3–4 ms cold launch).
+- **Compile-time language registry (`ocloc-core/build.rs`)**: All 196 built-in languages live in `languages.toml`. `build.rs` checks collisions at compile time and emits static `.rodata` tables, `phf` maps, and `const fn Syntax::build(...)` SIMD nibble lookup tables (~3–4 ms cold launch, zero runtime TOML/JSON parsing).
 - **3-tier SIMD & streaming scanner (`#![deny(unsafe_code)]` everywhere except `scanner/simd.rs`)**:
-  - Tier 0 (Plain: JSON, CSV, Text): `memchr('\n')` + ASCII whitespace (~1.85 GB/s per core).
-  - Tier 1 (LineOnly: Make, INI, Dockerfile): first-token check + `memchr('\n')`.
-  - Tier 2 (Full lexer): `Mode::Code` skips straight to trigger bytes via `memchr1/2/3` (1–3 triggers) or **exact 8-bit nibble-LUT SIMD** (4–16 triggers) using 32-byte unrolled `aarch64` NEON (`vqtbl1q_u8` + `vmaxvq_u8`) and runtime-dispatched `x86_64` AVX2/SSSE3 (`pshufb`). Differentially tested against the scalar `[bool; 256]` reference for every one of the 196 built-in languages.
-  - Files ≤ 1 MiB reuse a worker buffer; files > 1 MiB stream through 64 KiB chunks in O(1) RAM (50 MB single-line minified JS scans in 45.8 ms using 3.77 MiB RSS).
-- **Zero-hash worker aggregation**: Parallel `ignore::WalkParallel` uses `d_type` directly (no extra `stat()` calls) and aggregates into a flat worker-local `Vec<Accum>` indexed by `lang_id * 7 + class`, merging once on worker exit.
-- **100% read-only pure-Rust Git engine (`ocloc-git`)**: Built on `gix` 0.91 (local-only features) + `imara-diff` 0.2 (Histogram) + `rayon` with `#![deny(unsafe_code)]`. Supports `ocloc diff` (physical churn + net + lexical reclassification + 2-pass rename detection + exit-code `2` CI gates), `ocloc --rev`, `ocloc compare`, OID-memoized `ocloc history`, and active-lineage `ocloc hotspots`.
-- **Optional feature flags**: `--no-default-features` strips Git for a ~2.5 MiB scan-only binary; `--features tokens-exact` adds exact OpenAI BPE (`o200k`/`cl100k`) alongside the default 100M+ tok/s single-pass estimator.
+  - Tier 0 (`Plain`: JSON, CSV, Text): `memchr('\n')` + ASCII whitespace.
+  - Tier 1 (`LineOnly`: Make, INI, Dockerfile): first-token check + `memchr('\n')`.
+  - Tier 2 (`Full` lexer): `Mode::Code` skips straight to trigger bytes via `memchr1/2/3` (1–3 triggers) or **exact 8-bit nibble-LUT SIMD** (4–16 triggers) using 32-byte unrolled `aarch64` NEON (`vqtbl1q_u8` + `vmaxvq_u8`) and runtime-dispatched `x86_64` AVX2/SSSE3 (`pshufb`). Differentially tested against the scalar `[bool; 256]` reference across all 196 language trigger sets.
+  - Files ≤ 1 MiB reuse a worker buffer; files > 1 MiB stream through 64 KiB chunks in O(1) RAM (50 MB minified JS in 45.8 ms / 3.77 MiB RSS).
+- **Bounded inline work-stealing + `openat` sibling cache (`src/engine/scan.rs`)**: Once ~16 files/worker are queued, directory-listing threads scan overflow files inline instead of buffering huge directories in memory, reusing a cached directory FD via `openat` while budgeting open FDs against `RLIMIT_NOFILE`. Flat worker-local `Vec<Accum>` indexed by `lang_id * 7 + class` avoids hashing and contention.
+- **Stat-validated read-only Git packfile reads on macOS (`ocloc_git::blobs`)**: On macOS APFS, `open()` takes ~20 µs and serializes in the kernel. For unmodified tracked files (verified by the same `lstat` check behind `git status` plus strict `.gitattributes`/config/racy-git/permission guards), `ocloc` reads blobs directly from `.git/objects/pack` via `pread`. Disabled by default on Linux (where `openat` + page cache wins); `OCLOC_GIT_OBJECTS=0|1` overrides and both paths produce bit-identical JSON.
+- **100% read-only pure-Rust Git engine (`ocloc-git`)**: Built on `gix` 0.91 (local-only features) + `imara-diff` 0.2 (Histogram) + `rayon` with `#![deny(unsafe_code)]`. Powers `ocloc diff` (3.3×–5.6× faster than `git diff --numstat -M` with exit-code `2` CI gates), `ocloc compare`, `ocloc --rev`, OID-memoized `ocloc history`, and rename-tracking `ocloc hotspots`.
 
-### Benchmarks (Apple M1 Pro, 8 cores, strictly serial interleaved warm cache)
+### Dual-Platform Benchmarks (5 rotated warm-cache rounds, Peak RSS via `/usr/bin/time`)
 
-| Repository | `ocloc` (default) | `ocloc --all` | `tokei 15.0` | `scc 4.1` | `cloc 2.12` |
-|---|---:|---:|---:|---:|---:|
-| `BurntSushi/ripgrep` (76K lines) | **11.2 ms** *(8.4 MiB)* | **11.2 ms** *(8.3 MiB)* | 14.4 ms *(7.5 MiB)* | 16.0 ms *(26.2 MiB)* | 1,495 ms *(35.9 MiB)* |
-| `python/cpython` (3.13M lines) | **97.1 ms** *(19.4 MiB)* | **92.6 ms** *(19.0 MiB)* | 202.1 ms *(24.4 MiB)* | 118.4 ms *(54.7 MiB)* | 10,610 ms *(96.8 MiB)* |
-| `elastic/elasticsearch` (53.8K files, 9.64M lines) | **1.29 s** *(13.8 MiB)* | **1.33 s** *(14.5 MiB)* | 1.61 s *(94.1 MiB)* | **1.24 s** *(110.6 MiB)* | 110.9 s *(308.5 MiB)* |
+| Repository | Scale | Linux 8-vCPU (`ocloc` vs `scc` / `tokei`) | Linux 2-vCPU CI (`ocloc` vs `scc`) | macOS M1 Pro (`ocloc` vs `scc` / `tokei`) |
+|---|---|---|---|---|
+| `pingdotgg/t3code` | 9.8K files | **33.6 ms** *(11.0M)* vs 259 ms / 166 ms | **172 ms** *(7.6M)* vs 1.49 s | **94.8 ms** *(19.0M)* vs 640 ms / 276 ms |
+| `microsoft/TypeScript` | 42.1K files | **75.3 ms** *(10.6M)* vs 408 ms / 1.20 s | **219 ms** *(7.9M)* vs 700 ms | **272 ms** *(20.5M)* vs 795 ms / 1.55 s |
+| `rust-lang/rust` | 44.5K files | **143 ms** *(10.7M)* vs 316 ms / 638 ms | **266 ms** *(7.9M)* vs 714 ms | **289 ms** *(18.4M)* vs 902 ms / 1.01 s |
+| `torvalds/linux` | 85.3K files | **236 ms** *(13.3M)* vs 824 ms / 1.08 s | **907 ms** *(8.5M)* vs 3.23 s | **698 ms** *(27.1M)* vs 2.13 s / 2.42 s |
+| `llvm/llvm-project` | 169.6K files | **417 ms** *(15.3M)* vs 1.84 s / 1.38 s | **1.52 s** *(8.9M)* vs 8.13 s | **1.20 s** *(39.7M)* vs 4.23 s / 4.40 s |
 
-500-file Git diff (100A/200M/100D/100R edited renames): `ocloc diff` **29.2 ms** vs `git diff --numstat -M` **163.6 ms** (**5.60× faster**).
+Sweeps **35 / 35** runs across all 16 Linux 8-vCPU repos, 8 Linux 2-vCPU CI repos (Peak RSS ≤ 8.9 MiB everywhere), and 11 Apple M1 Pro repos. Full tables: [documentation/BENCHMARKS.md](https://github.com/adhishthite/ocloc/blob/main/documentation/BENCHMARKS.md).
 
-Both `ocloc-core` and `ocloc-git` are published as standalone library crates if you ever want a zero-dep Rust LOC/language scanner or read-only `gix` churn analyzer in your own tool.
+Both `ocloc-core` and `ocloc-git` are published as standalone crates if you want an embeddable pure-Rust scanner or read-only `gix` churn engine. Architecture deep dive: [documentation/ARCHITECTURE.md](https://github.com/adhishthite/ocloc/blob/main/documentation/ARCHITECTURE.md).
 
-Architecture deep dive with Mermaid diagrams: [documentation/ARCHITECTURE.md](https://github.com/adhishthite/ocloc/blob/main/documentation/ARCHITECTURE.md)
-
-Would love feedback from the Rust community — especially on the SIMD nibble-LUT approach, `gix` edge cases, or language definitions you'd like added!
+Would love feedback from the Rust community — especially on the SIMD nibble-LUT design, `openat` + packfile trade-offs, or languages you'd like added!
 
 ---
 
 ## 3. Reddit — `r/commandline`
 
-**Post type:** Image post (attach `assets/demo-showcase.png` + `assets/benchmarks.png` as gallery)
+**Post type:** Image gallery (attach `assets/demo-showcase.png` + `assets/benchmarks.png`)
 
 **Title:**
-> `ocloc v2.0 – A pure-Rust CLI for lines of code, directory token trees, Git churn/hotspots, and line-by-line lexical auditing`
+> `ocloc – A pure-Rust CLI for lines of code, directory token trees, Git PR churn gates, and line-by-line lexical auditing`
 
 **Caption / Top Comment:**
 
-I just released `ocloc` v2.0 ([github.com/adhishthite/ocloc](https://github.com/adhishthite/ocloc)), a single-binary CLI that combines three things I use in the terminal every day:
+I built **`ocloc`** ([github.com/adhishthite/ocloc](https://github.com/adhishthite/ocloc)), a single-binary pure-Rust CLI that replaces three separate terminal tools:
 
-1. **Fast, noise-free LOC counting (196 languages)** — automatically separates `Generated`, `Vendored`, and `Minified` files (`Cargo.lock`, `package-lock.json`, `vendor/`, `node_modules/`, `@generated`, minified bundles) into a footer instead of inflating your stats (`--all` includes them). Scans `cpython` in 92.6 ms and 53.8K-file `elasticsearch` in 1.29 s using 13.8 MiB RAM.
-2. **Git churn, history, hotspots & CI gates** — `ocloc diff --merge-base origin/main`, `ocloc diff --staged`, `ocloc history --interval monthly --format html`, and `ocloc hotspots --since-days 90`. Runs 3.3×–5.6× faster than `git diff --numstat -M` without shelling out to `git`.
-3. **Terminal exploration & LLM token budgets** — `ocloc tree . --depth 2 --tokens`, `ocloc brief .` (compact repo summary), `ocloc context --budget 64k` (packs changed + source files into a token budget), and `ocloc explain file.rs` (shows why a file was detected and how every single line was classified).
+1. **Fast, noise-free LOC counting (196 languages)** — automatically separates `Generated`, `Vendored`, and `Minified` files (`Cargo.lock`, `package-lock.json`, `vendor/`, `node_modules/`, `@generated`, minified bundles) into a visible footer instead of inflating totals (`--all` includes them). Scans `torvalds/linux` (85.3K files) in **236 ms / 13.3 MiB RAM** on Linux (698 ms / 27.1 MiB on M1 Pro) and `llvm/llvm-project` (169.6K files) in **417 ms / 15.3 MiB** on Linux.
+2. **Read-only Git churn, history, hotspots & CI gates** — `ocloc diff --merge-base origin/main --max-code-added 800 --fail-on-threshold` exits with code `2` on policy violations and runs **3.3×–5.6× faster than `git diff --numstat -M`** without shelling out to `git`. Also includes `ocloc history --format html` and rename-tracking `ocloc hotspots`.
+3. **Terminal exploration & LLM token budgets** — `ocloc tree . --depth 2 --tokens`, `ocloc brief .` (<2K-token repo summary), `ocloc context --budget 64k` (packs changed + source files into a token budget), and `ocloc explain file.rs` (shows why a file was detected and how every single line was classified).
 
-Outputs in `table`, `json`, `ndjson`, `csv`, `md`, `github`, and offline interactive `html` treemap/charts.
+Outputs in `table`, `json`, `ndjson`, `csv`, `md`, `github`, and offline interactive `html` treemaps.
 
-Install: `cargo install ocloc`, `brew tap adhishthite/ocloc && brew install ocloc`, or download a prebuilt binary from [GitHub Releases](https://github.com/adhishthite/ocloc/releases).
+Install: `cargo install ocloc`, `cargo binstall ocloc`, `brew tap adhishthite/ocloc && brew install ocloc`, or prebuilt binaries on [GitHub Releases](https://github.com/adhishthite/ocloc/releases).
 
 ---
 
 ## 4. Reddit — `r/LocalLLaMA` / `r/ClaudeAI` (AI Dev Workflow Angle)
 
 **Title:**
-> `Built a 100M+ tokens/sec CLI to budget LLM context windows, pack changed files, and generate <2K-token repo briefs (ocloc v2)`
+> `Built a 100M+ tokens/sec Rust CLI to budget LLM context windows, pack changed PR files, and generate <2K-token repo briefs (ocloc)`
 
 **Body:**
 
-When working with coding agents or pasting codebases into long-context models, two annoying things happen constantly:
+When working with coding agents or feeding codebases into long-context models, two annoying things happen constantly:
 1. Lockfiles, vendored folders, and minified bundles silently eat half your token budget.
 2. You don't know which directories or PR changes actually fit inside a 64K / 200K window until after you serialize everything.
 
-I just shipped **ocloc v2.0** ([github.com/adhishthite/ocloc](https://github.com/adhishthite/ocloc)), an open-source pure-Rust CLI for LOC, Git churn, and LLM context budgeting. The parts specifically built for AI coding workflows:
+I built **`ocloc`** ([github.com/adhishthite/ocloc](https://github.com/adhishthite/ocloc)), an open-source pure-Rust CLI for codebase metrics, Git churn, and LLM context budgeting. The parts specifically designed for AI coding workflows:
 
-- **`ocloc . --tokens --budget 200k`**: Automatically ignores generated/vendored/minified bloat and estimates token counts in a single pass at **100M+ tokens/sec** (26.9M tokens on `cpython` in 162 ms; 103.6M tokens on `elasticsearch` in 1.29 s). Need exact OpenAI `o200k`/`cl100k` BPE counts? Build with `--features tokens-exact` and pass `--tokens=o200k`.
+- **`ocloc . --tokens --budget 200k`**: Automatically filters generated/vendored/minified bloat into a footer and estimates token counts in a single pass at **100M+ tokens/sec** (26.9M tokens on `cpython` in 162 ms; 103.6M tokens on `elasticsearch` in 1.29 s). Need exact OpenAI `o200k`/`cl100k` BPE counts? Build with `--features tokens-exact` and pass `--tokens=o200k`.
 - **`ocloc tree . --depth 2 --tokens --sort tokens`**: Instantly see which subdirectories are eating your context window with proportional bars.
 - **`ocloc context --merge-base origin/main --budget 64k --reserve 8k --format json`**: Packs the highest-priority changed + source files into your target budget, measures actual serialized framing overhead, and tells you why omitted files didn't fit.
 - **`ocloc brief . --format markdown`**: Generates a compact (<2K tokens) architectural briefing of any repo (build systems, test ratio, top languages, top directories) you can drop straight into a system prompt or agent session.
 
-Zero runtime dependencies (single native binary via `cargo install ocloc`, Homebrew, or GitHub Releases). Curious what other context-budgeting primitives people wish existed in a CLI!
+Zero runtime dependencies (`cargo install ocloc`, `cargo binstall ocloc`, Homebrew, or GitHub Releases). Curious what other context-budgeting primitives people wish existed in a CLI!
 
 ---
 
 ## 5. X / Twitter Launch Thread (6 Posts)
 
 ### Tweet 1 *(Attach `assets/social-preview.png`)*
-> Meet ocloc v2.0 — the fastest* LOC, Git churn, and LLM context-budget CLI in pure Rust.
+> Meet ocloc — measure any codebase in milliseconds.
 >
-> • Fastest overall on ripgrep & cpython (up to 2.18× faster than tokei)
-> • 13.8 MiB RAM on 53.8K-file Elasticsearch (8×–22× less RAM)
-> • 5.6× faster than `git diff --numstat -M`
+> Lines of code, read-only Git churn/CI gates, and LLM token budgets in one pure-Rust binary (zero C deps).
 >
-> *Benchmarks + how we built it 🧵👇
+> • Faster than scc & tokei in 35/35 real-world runs (Linux + macOS)
+> • torvalds/linux in 235.8 ms / 13.3 MiB RAM (Linux 8-vCPU)
+> • 3.3×–5.6× faster than `git diff --numstat -M`
+>
+> Benchmarks & how it works 🧵👇
 > https://github.com/adhishthite/ocloc
 
 ### Tweet 2 *(Attach `assets/benchmarks.png`)*
-> Speed + memory on real repos (M1 Pro, strictly serial warm cache):
+> 35 / 35 sweep across Linux x86_64 (8-vCPU & 2-vCPU CI) and macOS M1 Pro (5 rotated warm-cache rounds):
 >
-> • ripgrep: 11.2 ms (vs tokei 14.4 ms, scc 16.0 ms)
-> • cpython (3.13M LOC): 92.6 ms (2.18× faster than tokei)
-> • elasticsearch (53.8K files / 805 MB): 1.29s in **13.8 MiB RAM** (vs tokei 94 MiB, scc 111 MiB, cloc 308 MiB)
+> • torvalds/linux (85.3K files): 236 ms / 13.3 MiB on Linux (19.4× less RAM than scc) · 698 ms / 27.1 MiB on M1 Pro (22.9× less RAM than tokei)
+> • llvm-project (169.6K files): 417 ms / 15.3 MiB on Linux · 1.20 s on M1 Pro
+> • 2-vCPU CI runners: ≤ 8.9 MiB RAM on every single repo
 
 ### Tweet 3 *(Attach `assets/demo-showcase.png`)*
-> No more inflated counts from lockfiles or minified bundles:
+> Traditional LOC counters inflate your totals with lockfiles, protobufs, vendor/ folders, and minified bundles.
 >
-> ocloc classifies Source / Test / Docs / Config / Generated / Vendored / Minified automatically and moves noise into a visible footer (--all to include).
+> ocloc automatically classifies Source / Test / Docs / Config / Generated / Vendored / Minified and moves noise to a visible footer (--all to include).
 >
-> Plus `ocloc tree` and `ocloc explain <file>` to audit every single line.
+> Plus `ocloc tree` and `ocloc explain <file>` to audit every line.
 
 ### Tweet 4
 > Built-in Git intelligence powered by `gix` + `imara-diff` (100% read-only, zero `git` subprocesses):
 >
 > • 3.3×–5.6× faster than `git diff --numstat -M` on 500-file diffs
 > • Tracks physical churn, net LOC & code↔comment reclassifications
-> • CI PR gates (exit code 2) + `--format github` annotations
+> • Deterministic exit code 2 CI PR gates + `--format github` annotations
 > • `ocloc history` & rename-tracking `ocloc hotspots`
 
 ### Tweet 5
 > Built for AI coding workflows too:
 >
-> • `ocloc . --tokens --budget 200k` (100M+ tok/s; optional exact OpenAI o200k/cl100k BPE)
+> • `ocloc . --tokens --budget 200k` (100M+ tok/s; opt-in exact OpenAI o200k/cl100k BPE)
 > • `ocloc context --merge-base origin/main --budget 64k` (packs changed + source files)
-> • `ocloc brief .` (<2K-token repo overview for agents)
+> • `ocloc brief .` (<2K-token architectural summary for agents)
 
 ### Tweet 6
-> How is it that lean?
+> How does it scan 170K files in 417 ms using 15 MiB RAM?
 >
-> • Compile-time PHF language tables (`build.rs` + `const fn`)
-> • 3-tier scanner w/ 32-byte NEON & AVX2 exact nibble-LUTs (`#![deny(unsafe_code)]` everywhere else)
-> • O(1)-RAM 64 KiB streaming for files > 1 MiB
+> • Compile-time PHF tables (`build.rs` + `const fn`)
+> • 32-byte NEON & AVX2 exact nibble-LUT SIMD lexer (only `unsafe` file in the workspace)
+> • Bounded inline work-stealing + `openat` + O(1) streaming
+> • Stat-validated read-only pack reads on macOS APFS
 >
 > Try it:
 > `cargo install ocloc`
@@ -224,16 +230,14 @@ Zero runtime dependencies (single native binary via `cargo install ocloc`, Homeb
 ## 6. Bluesky / Mastodon Launch Post
 
 ### Post 1 *(Attach `assets/benchmarks.png`)*
-> Shipped ocloc v2.0 — the fastest* LOC counter, Git churn/CI gate, and LLM context-budget CLI in pure Rust.
+> Introducing ocloc — measure any codebase in milliseconds. Lines of code, read-only Git churn/CI gates, and LLM token budgets in one pure-Rust binary (196 languages, zero C deps).
 >
-> Fastest overall on ripgrep (11.2 ms) & cpython (92.6 ms; 2.18× > tokei), and scans 53.8K-file Elasticsearch in 1.29s using just **13.8 MiB RAM** (vs tokei 94 MiB, scc 111 MiB, cloc 308 MiB).
+> Beats scc and tokei in 35/35 runs across Linux & macOS: torvalds/linux in 236 ms / 13.3 MiB RAM on Linux 8-vCPU (19.4× less RAM than scc), ≤ 8.9 MiB on 2-vCPU CI.
 >
 > https://github.com/adhishthite/ocloc
 
 ### Post 2 *(Attach `assets/demo-showcase.png`)*
-> Under the hood: compile-time PHF tables, 32-byte NEON/AVX2 nibble-LUT SIMD lexer (only `unsafe` file in the workspace), O(1)-RAM streaming for >1 MiB files, and a read-only `gix` + `imara-diff` Git engine that's 3.3×–5.6× faster than `git diff --numstat -M`.
->
-> Also ships `ocloc tree`, `hotspots`, `history`, `explain`, `context`, and `brief` in 7 output formats (including offline HTML treemaps).
+> Under the hood: compile-time PHF language tables, 32-byte NEON/AVX2 exact nibble-LUT SIMD lexer (only `unsafe` file in the workspace), bounded inline work-stealing + `openat`, O(1) streaming, and a read-only `gix` + `imara-diff` Git engine (3.3×–5.6× faster than `git diff --numstat -M`).
 >
 > `cargo install ocloc` #rust #rustlang #cli #opensource
 
@@ -243,18 +247,18 @@ Zero runtime dependencies (single native binary via `cargo install ocloc`, Homeb
 
 *(Attach `assets/benchmarks.png`)*
 
-> Just shipped **ocloc v2.0** — the fastest* open-source Rust CLI for codebase metrics, Git PR churn gates, and LLM context budgeting.
+> Introducing **ocloc** — an open-source pure-Rust CLI for codebase measurement, Git PR churn gates, and LLM context budgeting.
 >
-> Most teams still juggle three separate tools for understanding a codebase: a LOC counter that gets skewed by lockfiles and generated code, ad-hoc `git diff` scripts in CI to flag oversized PRs, and manual guesswork to fit repo context into an LLM window.
+> Most engineering teams still stitch together three separate scripts to understand a codebase: a line counter skewed by lockfiles and generated code, ad-hoc `git diff` checks in CI to catch oversized PRs, and guesswork to fit repo context into an LLM window.
 >
-> `ocloc` v2 brings all three into one zero-dependency native binary:
+> `ocloc` brings all three into one zero-dependency native binary:
 >
-> • **196-language SIMD scanner** — 1.24×–2.18× faster than `tokei` and up to **8×–22× lower RAM** at scale (13.8 MiB RSS across Elasticsearch's 53.8K files / 9.64M lines). Automatically separates Generated, Vendored, and Minified noise from real source lines.
-> • **Pure-Rust Git intelligence (`gix` + `imara-diff`)** — 3.3×–5.6× faster than `git diff --numstat -M`, with hunk-level code vs. comment churn, rename-tracking maintenance hotspots, and drop-in GitHub Actions PR gates (`--max-code-added`, `--min-test-ratio`, `--format github`).
+> • **196-language SIMD scanner** — faster than `scc` and `tokei` in **35 of 35** real-world benchmark runs across Linux x86_64 and macOS arm64, using **up to 19×–23× less peak RAM** (scanning `torvalds/linux` in 236 ms / 13.3 MiB on Linux 8-vCPU, and keeping every 2-vCPU CI run under 8.9 MiB). Automatically separates Generated, Vendored, and Minified noise from real source lines.
+> • **Pure-Rust Git intelligence (`gix` + `imara-diff`)** — 3.3×–5.6× faster than `git diff --numstat -M`, with hunk-level code vs. comment churn, rename-tracking maintenance hotspots, and drop-in GitHub Actions PR gates (exit code `2`, `--max-code-added`, `--min-test-ratio`, `--format github`).
 > • **AI workflow primitives** — 100M+ tokens/sec context budgeting (`--tokens`, `--budget`), `ocloc context` budget packing, and `ocloc brief` for compact architectural summaries.
 >
 > MIT licensed, single binary for macOS / Linux / Windows (zero C or OpenSSL toolchains).
 >
-> Repo & benchmarks: https://github.com/adhishthite/ocloc
+> Repo & full 35-run benchmarks: https://github.com/adhishthite/ocloc
 >
 > #Rust #DeveloperTools #OpenSource #CLI #DevOps #AI #SoftwareEngineering

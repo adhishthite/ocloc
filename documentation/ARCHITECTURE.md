@@ -1,6 +1,6 @@
-# ocloc v2 Architecture
+# ocloc Architecture
 
-This document describes the architecture, data flow, and performance design of `ocloc` v2.0.0.
+This document describes the architecture, data flow, and performance design of `ocloc`.
 
 ## Workspace & Crate Boundaries
 
