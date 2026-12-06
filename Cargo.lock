@@ -1537,7 +1537,7 @@ dependencies = [
 
 [[package]]
 name = "ocloc"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "bpe-openai",
@@ -1561,7 +1561,7 @@ dependencies = [
 
 [[package]]
 name = "ocloc-core"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "memchr",
  "phf",
@@ -1574,7 +1574,7 @@ dependencies = [
 
 [[package]]
 name = "ocloc-git"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "gix",
  "imara-diff",
