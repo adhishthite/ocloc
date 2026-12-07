@@ -333,68 +333,76 @@ def main() -> None:
                 argv = [t["cmd"]] + [a.replace("{repo}", str(repo_dir)) for a in wl["args"]]
                 tool_cmds[t["label"]] = argv
 
-            # Parity check (for ocloc binaries only).
-            parity = {}
-            if check_parity and wl.get("parity_args"):
-                ocloc_tools = [t for t in active_tools if t["is_ocloc"]]
-                ref_json = None
-                for t in ocloc_tools:
-                    p_argv = [t["cmd"]] + [
-                        a.replace("{repo}", str(repo_dir)) for a in wl["parity_args"]
-                    ]
-                    raw = subprocess.check_output(p_argv, env=base_env)
-                    parsed = strip_volatile(json.loads(raw))
-                    canon = json.dumps(parsed, sort_keys=True)
-                    digest = hashlib.sha256(canon.encode()).hexdigest()[:16]
-                    if ref_json is None:
-                        ref_json = canon
-                        parity[t["label"]] = {"ok": True, "sha": digest}
-                    else:
-                        parity[t["label"]] = {"ok": canon == ref_json, "sha": digest}
+            try:
+                # Parity check (for ocloc binaries only).
+                parity = {}
+                if check_parity and wl.get("parity_args"):
+                    ocloc_tools = [t for t in active_tools if t["is_ocloc"]]
+                    ref_json = None
+                    for t in ocloc_tools:
+                        p_argv = [t["cmd"]] + [
+                            a.replace("{repo}", str(repo_dir)) for a in wl["parity_args"]
+                        ]
+                        raw = subprocess.check_output(p_argv, env=base_env, stderr=subprocess.PIPE)
+                        parsed = strip_volatile(json.loads(raw))
+                        canon = json.dumps(parsed, sort_keys=True)
+                        digest = hashlib.sha256(canon.encode()).hexdigest()[:16]
+                        if ref_json is None:
+                            ref_json = canon
+                            parity[t["label"]] = {"ok": True, "sha": digest}
+                        else:
+                            parity[t["label"]] = {"ok": canon == ref_json, "sha": digest}
 
-            # Warmup (populates OS page cache).
-            for _ in range(warmup):
-                for t in active_tools:
-                    subprocess.run(
-                        tool_cmds[t["label"]],
-                        env=base_env,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.PIPE,
-                        check=True,
-                    )
+                # Warmup (populates OS page cache).
+                for _ in range(warmup):
+                    for t in active_tools:
+                        subprocess.run(
+                            tool_cmds[t["label"]],
+                            env=base_env,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE,
+                            check=True,
+                        )
 
-            # Strictly serial rotated timed rounds (zero /usr/bin/time wrapper overhead).
-            samples_ms: dict[str, list[float]] = {t["label"]: [] for t in active_tools}
-            n_tools = len(active_tools)
-            for r in range(rounds):
-                shift = (r % n_tools) if rotate else 0
-                order = active_tools[shift:] + active_tools[:shift]
-                for t in order:
-                    ms = measure_wall_ms(tool_cmds[t["label"]], base_env)
-                    samples_ms[t["label"]].append(round(ms, 3))
+                # Strictly serial rotated timed rounds (zero /usr/bin/time wrapper overhead).
+                samples_ms: dict[str, list[float]] = {t["label"]: [] for t in active_tools}
+                n_tools = len(active_tools)
+                for r in range(rounds):
+                    shift = (r % n_tools) if rotate else 0
+                    order = active_tools[shift:] + active_tools[:shift]
+                    for t in order:
+                        ms = measure_wall_ms(tool_cmds[t["label"]], base_env)
+                        samples_ms[t["label"]].append(round(ms, 3))
 
-            # Separate 1-shot Peak RSS probe per tool (if GNU /usr/bin/time -v is installed).
-            rss_by_tool: dict[str, float | None] = {
-                t["label"]: measure_rss_mib(tool_cmds[t["label"]], base_env, time_bin)
-                for t in active_tools
-            }
-
-            wl_out = {"tools": {}, "parity": parity}
-            for t in active_tools:
-                lbl = t["label"]
-                ms_list = sorted(samples_ms[lbl])
-                rss_mib = rss_by_tool[lbl]
-                wl_out["tools"][lbl] = {
-                    "min_ms": ms_list[0],
-                    "median_ms": round(statistics.median(ms_list), 3),
-                    "mean_ms": round(statistics.mean(ms_list), 3),
-                    "max_ms": ms_list[-1],
-                    "samples_ms": samples_ms[lbl],
-                    "rss_mib_median": rss_mib,
-                    "rss_mib_max": rss_mib,
+                # Separate 1-shot Peak RSS probe per tool (if GNU /usr/bin/time -v is installed).
+                rss_by_tool: dict[str, float | None] = {
+                    t["label"]: measure_rss_mib(tool_cmds[t["label"]], base_env, time_bin)
+                    for t in active_tools
                 }
-            repo_entry["workloads"][wname] = wl_out
-            print(f"[worker] done {rname} / {wname}", flush=True)
+
+                wl_out = {"tools": {}, "parity": parity}
+                for t in active_tools:
+                    lbl = t["label"]
+                    ms_list = sorted(samples_ms[lbl])
+                    rss_mib = rss_by_tool[lbl]
+                    wl_out["tools"][lbl] = {
+                        "min_ms": ms_list[0],
+                        "median_ms": round(statistics.median(ms_list), 3),
+                        "mean_ms": round(statistics.mean(ms_list), 3),
+                        "max_ms": ms_list[-1],
+                        "samples_ms": samples_ms[lbl],
+                        "rss_mib_median": rss_mib,
+                        "rss_mib_max": rss_mib,
+                    }
+                repo_entry["workloads"][wname] = wl_out
+                print(f"[worker] done {rname} / {wname}", flush=True)
+            except subprocess.CalledProcessError as exc:
+                err_msg = (exc.stderr or b"")
+                if isinstance(err_msg, bytes):
+                    err_msg = err_msg.decode(errors="replace")
+                first_line = (err_msg.strip().splitlines() or [f"exit {exc.returncode}"])[0][:160]
+                repo_entry["workloads"][wname] = {"error": f"exit {exc.returncode}: {first_line}"}
+                print(f"[worker] ERROR {rname} / {wname}: {first_line}", flush=True)
 
         # Free disk space immediately before cloning the next repo on this VM.
         shutil.rmtree(repo_dir, ignore_errors=True)
@@ -863,6 +871,11 @@ def render_markdown(
         for wname, wdata in r["workloads"].items():
             if "skipped" in wdata:
                 row = [f"`{r['repo']}`", f"`{wname}`", f"*skipped: {wdata['skipped']}*"]
+                row += ["—"] * (len(others) * 2 + 1)
+                lines.append("| " + " | ".join(row) + " |")
+                continue
+            if "error" in wdata:
+                row = [f"`{r['repo']}`", f"`{wname}`", f"*error: {wdata['error']}*"]
                 row += ["—"] * (len(others) * 2 + 1)
                 lines.append("| " + " | ".join(row) + " |")
                 continue
