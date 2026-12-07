@@ -884,3 +884,142 @@ fn hotspots_ignore_unrelated_deleted_file_at_same_path() {
     assert_eq!(rows[0].commits, 2);
     assert_eq!(rows[0].churn, 2);
 }
+
+#[test]
+fn history_and_hotspots_stop_at_shallow_boundary() {
+    let origin = repo();
+    let op = origin.path();
+    for i in 1..=4 {
+        write(op, "a.rs", format!("fn f{i}() {{ if true {{}} }}\n"));
+        commit(op);
+    }
+
+    let shallow_dir = tempfile::tempdir().unwrap();
+    let sp = shallow_dir.path().join("shallow");
+    let url = format!("file://{}", op.display());
+    git(
+        shallow_dir.path(),
+        &["clone", "--depth", "2", &url, sp.to_str().unwrap()],
+    );
+
+    let history = compute_history(&sp, &HistoryOptions::default(), Registry::builtin()).unwrap();
+    assert_eq!(history.len(), 2);
+
+    let hotspots = compute_hotspots(
+        &sp,
+        &HotspotOptions {
+            since_days: None,
+            ..Default::default()
+        },
+        Registry::builtin(),
+    )
+    .unwrap();
+    assert_eq!(hotspots.len(), 1);
+    assert_eq!(hotspots[0].path, Path::new("a.rs"));
+    assert_eq!(hotspots[0].commits, 2);
+}
+
+#[test]
+fn paired_tree_diff_handles_file_dir_swaps_and_blob_to_symlink_same_oid() {
+    let d = repo();
+    let p = d.path();
+    write(p, "same/nested.rs", "fn keep() {}\n");
+    write(p, "swap", "fn old_file() {}\n");
+    write(p, "target.rs", "same/nested.rs");
+    commit(p);
+
+    // Replace file `swap` with directory `swap/child.rs`, and replace regular file `target.rs`
+    // with a symlink whose target string has the exact same blob OID as the old file.
+    git(p, &["rm", "swap", "target.rs"]);
+    write(p, "swap/child.rs", "fn new_child() {}\n");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("same/nested.rs", p.join("target.rs")).unwrap();
+    #[cfg(not(unix))]
+    write(p, "target.rs", "fn fallback() {}\n");
+    commit(p);
+
+    let r = diff(p, DiffSource::default());
+    assert!(
+        r.by_file
+            .iter()
+            .any(|f| f.path == Path::new("swap/child.rs") && f.status == DiffStatus::Added)
+    );
+    assert!(
+        r.by_file
+            .iter()
+            .any(|f| f.path == Path::new("swap") && f.status == DiffStatus::Deleted)
+    );
+    #[cfg(unix)]
+    assert!(
+        r.by_file
+            .iter()
+            .any(|f| f.path == Path::new("target.rs") && f.status == DiffStatus::Deleted),
+        "blob replaced by symlink with identical OID must report as deleted"
+    );
+    assert!(
+        !r.by_file
+            .iter()
+            .any(|f| f.path == Path::new("same/nested.rs")),
+        "unchanged subtree must not appear in diff"
+    );
+}
+
+#[test]
+fn absent_diff_shortcut_handles_embedded_split_and_unknown_text() {
+    let d = repo();
+    let p = d.path();
+    write(p, "seed.rs", "fn seed() {}\n");
+    commit(p);
+
+    write(
+        p,
+        "page.html",
+        "<html>\n<script>\nconst x = 1;\n</script>\n</html>\n",
+    );
+    write(p, "notes.unknownext", "hello\n\nworld\n");
+    commit(p);
+
+    let mut opts = DiffOptions {
+        include_by_file: true,
+        detect_renames: false,
+        ..Default::default()
+    };
+    opts.scan.embedded = ocloc_core::EmbeddedMode::Split;
+    opts.scan.compute_tokens = true;
+    opts.scan.compute_complexity = true;
+
+    let added = compute_diff(p, &opts, Registry::builtin()).unwrap();
+    let html = added
+        .by_file
+        .iter()
+        .find(|f| f.path == Path::new("page.html"))
+        .unwrap();
+    assert_eq!(html.status, DiffStatus::Added);
+    assert_eq!(html.delta.total_added, 5);
+    assert_eq!(html.delta.churn, 5);
+    assert_eq!(html.delta.code_net, 4);
+    assert!(html.delta.tokens_delta > 0);
+
+    let unk = added
+        .by_file
+        .iter()
+        .find(|f| f.path == Path::new("notes.unknownext"))
+        .unwrap();
+    assert_eq!(unk.delta.code_added, 2);
+    assert_eq!(unk.delta.blank_added, 1);
+    assert_eq!(unk.delta.total_added, 3);
+    assert_eq!(unk.delta.total_net, 3);
+
+    git(p, &["rm", "page.html", "notes.unknownext"]);
+    commit(p);
+    let deleted = compute_diff(p, &opts, Registry::builtin()).unwrap();
+    let html_del = deleted
+        .by_file
+        .iter()
+        .find(|f| f.path == Path::new("page.html"))
+        .unwrap();
+    assert_eq!(html_del.status, DiffStatus::Deleted);
+    assert_eq!(html_del.delta.total_removed, 5);
+    assert_eq!(html_del.delta.churn, 5);
+    assert_eq!(html_del.delta.code_net, -4);
+}

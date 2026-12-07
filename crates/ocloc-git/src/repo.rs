@@ -2,7 +2,7 @@ use crate::{Result, err};
 use gix::bstr::ByteSlice;
 use serde::Serialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -97,6 +97,218 @@ pub(crate) fn tree(repo: &gix::Repository, oid: Option<gix::ObjectId>) -> Result
     }
     Ok(entries)
 }
+
+/// Paired OID-pruned tree diff between two commits.
+///
+/// Identical-OID subtrees and blobs are skipped in O(1); only differing blobs and
+/// one-sided subtrees are expanded into `(old_entries, new_entries)`. Equivalent to
+/// building `tree(old)` and `tree(new)` and dropping equal-OID same-path blobs.
+pub(crate) fn tree_diff(
+    repo: &gix::Repository,
+    old_oid: Option<gix::ObjectId>,
+    new_oid: Option<gix::ObjectId>,
+) -> Result<(Entries, Entries)> {
+    let commit_tree = |oid: Option<gix::ObjectId>| -> Result<Option<gix::ObjectId>> {
+        let Some(oid) = oid else {
+            return Ok(None);
+        };
+        let commit = repo
+            .find_object(oid)
+            .map_err(err)?
+            .peel_to_commit()
+            .map_err(err)?;
+        Ok(Some(commit.tree_id().map_err(err)?.detach()))
+    };
+    let old_tree = commit_tree(old_oid)?;
+    let new_tree = commit_tree(new_oid)?;
+    let mut old_out = Entries::new();
+    let mut new_out = Entries::new();
+    match (old_tree, new_tree) {
+        (None, None) => {}
+        (Some(a), Some(b)) if a == b => {}
+        (Some(a), None) => expand_tree(repo, Path::new(""), a, &mut old_out)?,
+        (None, Some(b)) => expand_tree(repo, Path::new(""), b, &mut new_out)?,
+        (Some(a), Some(b)) => {
+            diff_trees(repo, Path::new(""), a, b, &mut old_out, &mut new_out)?;
+        }
+    }
+    Ok((old_out, new_out))
+}
+
+struct TreeItem {
+    name: Vec<u8>,
+    oid: gix::ObjectId,
+    is_tree: bool,
+    is_blob: bool,
+}
+
+fn read_tree_items(repo: &gix::Repository, tree_id: gix::ObjectId) -> Result<Vec<TreeItem>> {
+    let tree = repo.find_object(tree_id).map_err(err)?.into_tree();
+    let mut items = Vec::new();
+    for entry in tree.iter() {
+        let entry = entry.map_err(err)?;
+        let mode = entry.mode();
+        items.push(TreeItem {
+            name: entry.filename().to_vec(),
+            oid: entry.oid().to_owned(),
+            is_tree: mode.is_tree(),
+            is_blob: mode.is_blob(),
+        });
+    }
+    Ok(items)
+}
+
+/// Git's canonical tree entry ordering: directories sort as if suffixed with `/`.
+fn cmp_git_tree_entry(a: &TreeItem, b: &TreeItem) -> std::cmp::Ordering {
+    let min = a.name.len().min(b.name.len());
+    match a.name[..min].cmp(&b.name[..min]) {
+        std::cmp::Ordering::Equal => {
+            let an = a
+                .name
+                .get(min)
+                .copied()
+                .or_else(|| a.is_tree.then_some(b'/'));
+            let bn = b
+                .name
+                .get(min)
+                .copied()
+                .or_else(|| b.is_tree.then_some(b'/'));
+            an.cmp(&bn)
+        }
+        ord => ord,
+    }
+}
+
+fn join_rel(prefix: &Path, name: &[u8]) -> Result<PathBuf> {
+    let part = gix::path::from_bstr(name.as_bstr()).map_err(err)?;
+    Ok(if prefix.as_os_str().is_empty() {
+        part.into_owned()
+    } else {
+        prefix.join(part.as_ref())
+    })
+}
+
+fn expand_tree(
+    repo: &gix::Repository,
+    prefix: &Path,
+    tree_id: gix::ObjectId,
+    out: &mut Entries,
+) -> Result<()> {
+    for item in read_tree_items(repo, tree_id)? {
+        if item.is_tree {
+            let sub = join_rel(prefix, &item.name)?;
+            expand_tree(repo, &sub, item.oid, out)?;
+        } else if item.is_blob {
+            let path = join_rel(prefix, &item.name)?;
+            out.insert(
+                path.clone(),
+                Endpoint::Blob {
+                    oid: item.oid,
+                    path,
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+fn diff_trees(
+    repo: &gix::Repository,
+    prefix: &Path,
+    old_id: gix::ObjectId,
+    new_id: gix::ObjectId,
+    old_out: &mut Entries,
+    new_out: &mut Entries,
+) -> Result<()> {
+    if old_id == new_id {
+        return Ok(());
+    }
+    let old_items = read_tree_items(repo, old_id)?;
+    let new_items = read_tree_items(repo, new_id)?;
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < old_items.len() && j < new_items.len() {
+        let a = &old_items[i];
+        let b = &new_items[j];
+        match cmp_git_tree_entry(a, b) {
+            std::cmp::Ordering::Less => {
+                if a.is_tree {
+                    let sub = join_rel(prefix, &a.name)?;
+                    expand_tree(repo, &sub, a.oid, old_out)?;
+                } else if a.is_blob {
+                    let path = join_rel(prefix, &a.name)?;
+                    old_out.insert(path.clone(), Endpoint::Blob { oid: a.oid, path });
+                }
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                if b.is_tree {
+                    let sub = join_rel(prefix, &b.name)?;
+                    expand_tree(repo, &sub, b.oid, new_out)?;
+                } else if b.is_blob {
+                    let path = join_rel(prefix, &b.name)?;
+                    new_out.insert(path.clone(), Endpoint::Blob { oid: b.oid, path });
+                }
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                if a.is_tree && b.is_tree {
+                    if a.oid != b.oid {
+                        let sub = join_rel(prefix, &a.name)?;
+                        diff_trees(repo, &sub, a.oid, b.oid, old_out, new_out)?;
+                    }
+                } else {
+                    match (a.is_blob, b.is_blob) {
+                        (true, true) if a.oid != b.oid => {
+                            let path = join_rel(prefix, &a.name)?;
+                            old_out.insert(
+                                path.clone(),
+                                Endpoint::Blob {
+                                    oid: a.oid,
+                                    path: path.clone(),
+                                },
+                            );
+                            new_out.insert(path.clone(), Endpoint::Blob { oid: b.oid, path });
+                        }
+                        (true, false) => {
+                            let path = join_rel(prefix, &a.name)?;
+                            old_out.insert(path.clone(), Endpoint::Blob { oid: a.oid, path });
+                        }
+                        (false, true) => {
+                            let path = join_rel(prefix, &b.name)?;
+                            new_out.insert(path.clone(), Endpoint::Blob { oid: b.oid, path });
+                        }
+                        _ => {}
+                    }
+                }
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    while i < old_items.len() {
+        let a = &old_items[i];
+        if a.is_tree {
+            let sub = join_rel(prefix, &a.name)?;
+            expand_tree(repo, &sub, a.oid, old_out)?;
+        } else if a.is_blob {
+            let path = join_rel(prefix, &a.name)?;
+            old_out.insert(path.clone(), Endpoint::Blob { oid: a.oid, path });
+        }
+        i += 1;
+    }
+    while j < new_items.len() {
+        let b = &new_items[j];
+        if b.is_tree {
+            let sub = join_rel(prefix, &b.name)?;
+            expand_tree(repo, &sub, b.oid, new_out)?;
+        } else if b.is_blob {
+            let path = join_rel(prefix, &b.name)?;
+            new_out.insert(path.clone(), Endpoint::Blob { oid: b.oid, path });
+        }
+        j += 1;
+    }
+    Ok(())
+}
 pub(crate) fn index(repo: &gix::Repository) -> Result<Entries> {
     index_entries(repo, false)
 }
@@ -188,4 +400,20 @@ pub(crate) fn exclude_sparse(repo: &gix::Repository, entries: &mut Entries) -> R
         }
     }
     Ok(())
+}
+
+/// Returns the set of shallow-boundary commits (empty for non-shallow repositories).
+pub(crate) fn shallow_commits(repo: &gix::Repository) -> Result<HashSet<gix::ObjectId>> {
+    Ok(repo
+        .shallow_commits()
+        .map_err(err)?
+        .map(|commits| commits.iter().copied().collect())
+        .unwrap_or_default())
+}
+
+/// True if the repository contains any `refs/replace/*` object replacements.
+pub(crate) fn has_replace_refs(repo: &gix::Repository) -> Result<bool> {
+    let refs = repo.references().map_err(err)?;
+    let mut replace = refs.prefixed("refs/replace/").map_err(err)?;
+    Ok(replace.next().is_some())
 }

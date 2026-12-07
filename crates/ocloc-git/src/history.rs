@@ -44,6 +44,7 @@ pub(crate) fn commits(
     rev: &str,
     limit: Option<usize>,
 ) -> Result<Vec<(gix::ObjectId, i64, String)>> {
+    let shallow = repo::shallow_commits(r)?;
     let mut oid = repo::resolve(r, rev)?;
     let mut out = Vec::new();
     while limit.is_none_or(|n| out.len() < n) {
@@ -57,6 +58,9 @@ pub(crate) fn commits(
             .format(gix::date::time::format::ISO8601_STRICT)
             .map_err(err)?;
         out.push((oid, time.seconds, date));
+        if shallow.contains(&oid) {
+            break;
+        }
         let Some(parent) = c.parent_ids().next() else {
             break;
         };
@@ -108,6 +112,8 @@ pub fn compute_history(
         }
     }
     let mut cache = HashMap::<(gix::ObjectId, LangId), FileReport>::new();
+    let mut binary_oids = HashSet::<gix::ObjectId>::new();
+    let mut unknown_content = HashSet::<(gix::ObjectId, std::ffi::OsString)>::new();
     let mut out = Vec::new();
     for (oid, ts, date) in selected {
         let entries: Vec<_> = repo::tree(&r, Some(oid))?.into_values().collect();
@@ -119,17 +125,31 @@ pub fn compute_history(
             let repo::Endpoint::Blob { oid, .. } = e else {
                 unreachable!()
             };
+            if binary_oids.contains(oid) {
+                continue;
+            }
             let (lang, bytes) = match reg.detect_path(p) {
                 PathDetection::Matched(lang) if cache.contains_key(&(*oid, lang)) => (lang, None),
                 detection => {
+                    let unknown_key = matches!(detection, PathDetection::Unknown)
+                        .then(|| (*oid, p.file_name().unwrap_or_default().to_os_string()));
+                    if let Some(ref key) = unknown_key
+                        && unknown_content.contains(key)
+                    {
+                        continue;
+                    }
                     let bytes = e.read(&r)?;
                     if ocloc_core::is_binary(&bytes) {
+                        binary_oids.insert(*oid);
                         continue;
                     }
                     let lang = match detection {
                         PathDetection::Matched(lang) => lang,
                         _ => {
                             let Some(lang) = reg.detect(p, &bytes) else {
+                                if let Some(key) = unknown_key {
+                                    unknown_content.insert(key);
+                                }
                                 continue;
                             };
                             lang

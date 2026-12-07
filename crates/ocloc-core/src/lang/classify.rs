@@ -30,7 +30,13 @@ impl DirClassFlags {
     /// Returns updated flags after descending into a child directory named `name`.
     #[inline]
     pub fn enter_dir(self, name: &OsStr) -> Self {
-        let bit = match name.as_encoded_bytes() {
+        self.enter_dir_bytes(name.as_encoded_bytes())
+    }
+
+    /// Returns updated flags after descending into a child directory with raw bytes `name`.
+    #[inline]
+    pub fn enter_dir_bytes(self, name: &[u8]) -> Self {
+        let bit = match name {
             b"vendor" | b"vendors" | b"node_modules" | b"third_party" | b"third-party"
             | b"thirdparty" | b"Pods" | b"Carthage" | b"bower_components" | b"jspm_packages"
             | b"Godeps" | b"site-packages" | b"__pypackages__" | b".venv" | b"venv" | b".yarn"
@@ -43,6 +49,12 @@ impl DirClassFlags {
         Self {
             bits: self.bits | bit,
         }
+    }
+
+    /// Raw bitmask representation (3 bits: vendored, test, docs).
+    #[inline]
+    pub const fn bits(self) -> u8 {
+        self.bits
     }
 
     #[inline]
