@@ -184,10 +184,26 @@ pub(crate) fn tree_diff(
     match (old_tree, new_tree) {
         (None, None) => {}
         (Some(a), Some(b)) if a == b => {}
-        (Some(a), None) => expand_tree(repo, b"", a, &mut old_out)?,
-        (None, Some(b)) => expand_tree(repo, b"", b, &mut new_out)?,
-        (Some(a), Some(b)) => {
-            diff_trees(repo, b"", a, b, &mut old_out, &mut new_out)?;
+        (Some(tree), None) | (None, Some(tree)) => {
+            let side = if old_tree.is_some() {
+                Side::Old
+            } else {
+                Side::New
+            };
+            let root = TreeWork::Expand {
+                prefix: Vec::new(),
+                tree,
+                side,
+            };
+            walk_trees(repo, root, &mut old_out, &mut new_out)?;
+        }
+        (Some(old), Some(new)) => {
+            let root = TreeWork::Diff {
+                prefix: Vec::new(),
+                old,
+                new,
+            };
+            walk_trees(repo, root, &mut old_out, &mut new_out)?;
         }
     }
     Ok((old_out, new_out))
@@ -257,41 +273,105 @@ fn join_rel(prefix: &[u8], name: &[u8]) -> Result<PathBuf> {
         .into_owned())
 }
 
-fn expand_tree(
-    repo: &gix::Repository,
+#[derive(Clone, Copy)]
+enum Side {
+    Old,
+    New,
+}
+
+/// One pending unit of tree traversal. Work lives on a heap-backed stack rather than the
+/// call stack, so pathologically deep object trees cannot overflow it.
+enum TreeWork {
+    /// Emit every blob below `tree` on one side.
+    Expand {
+        prefix: Vec<u8>,
+        tree: gix::ObjectId,
+        side: Side,
+    },
+    /// Emit differing blobs between two trees at the same path.
+    Diff {
+        prefix: Vec<u8>,
+        old: gix::ObjectId,
+        new: gix::ObjectId,
+    },
+}
+
+fn insert_blob(prefix: &[u8], item: &TreeItem, out: &mut Entries) -> Result<()> {
+    let path = join_rel(prefix, &item.name)?;
+    out.insert(
+        path.clone(),
+        Endpoint::Blob {
+            oid: item.oid,
+            path,
+        },
+    );
+    Ok(())
+}
+
+/// Records an entry present on only one side: a blob is emitted, a subtree is queued.
+fn one_sided(
     prefix: &[u8],
-    tree_id: gix::ObjectId,
-    out: &mut Entries,
+    item: &TreeItem,
+    side: Side,
+    old_out: &mut Entries,
+    new_out: &mut Entries,
+    children: &mut Vec<TreeWork>,
 ) -> Result<()> {
-    for item in read_tree_items(repo, tree_id)? {
-        if item.is_tree {
-            let sub = join_git_bytes(prefix, &item.name);
-            expand_tree(repo, &sub, item.oid, out)?;
-        } else if item.is_blob {
-            let path = join_rel(prefix, &item.name)?;
-            out.insert(
-                path.clone(),
-                Endpoint::Blob {
-                    oid: item.oid,
-                    path,
-                },
-            );
-        }
+    if item.is_tree {
+        children.push(TreeWork::Expand {
+            prefix: join_git_bytes(prefix, &item.name),
+            tree: item.oid,
+            side,
+        });
+    } else if item.is_blob {
+        let out = match side {
+            Side::Old => old_out,
+            Side::New => new_out,
+        };
+        insert_blob(prefix, item, out)?;
     }
     Ok(())
 }
 
-fn diff_trees(
+/// Iterative depth-first traversal. Children of each tree are pushed in reverse so they
+/// are visited in the same pre-order as a recursive walk.
+fn walk_trees(
+    repo: &gix::Repository,
+    root: TreeWork,
+    old_out: &mut Entries,
+    new_out: &mut Entries,
+) -> Result<()> {
+    let mut stack = vec![root];
+    let mut children = Vec::new();
+    while let Some(work) = stack.pop() {
+        match work {
+            TreeWork::Expand { prefix, tree, side } => {
+                for item in read_tree_items(repo, tree)? {
+                    one_sided(&prefix, &item, side, old_out, new_out, &mut children)?;
+                }
+            }
+            TreeWork::Diff { prefix, old, new } => {
+                if old != new {
+                    diff_tree_level(repo, &prefix, old, new, old_out, new_out, &mut children)?;
+                }
+            }
+        }
+        stack.extend(children.drain(..).rev());
+    }
+    Ok(())
+}
+
+/// Merges one level of two trees in Git's canonical order. Equal-named subtrees with
+/// different OIDs and one-sided subtrees are queued in `children` instead of recursing.
+fn diff_tree_level(
     repo: &gix::Repository,
     prefix: &[u8],
     old_id: gix::ObjectId,
     new_id: gix::ObjectId,
     old_out: &mut Entries,
     new_out: &mut Entries,
+    children: &mut Vec<TreeWork>,
 ) -> Result<()> {
-    if old_id == new_id {
-        return Ok(());
-    }
     let old_items = read_tree_items(repo, old_id)?;
     let new_items = read_tree_items(repo, new_id)?;
     let (mut i, mut j) = (0usize, 0usize);
@@ -300,52 +380,31 @@ fn diff_trees(
         let b = &new_items[j];
         match cmp_git_tree_entry(a, b) {
             std::cmp::Ordering::Less => {
-                if a.is_tree {
-                    let sub = join_git_bytes(prefix, &a.name);
-                    expand_tree(repo, &sub, a.oid, old_out)?;
-                } else if a.is_blob {
-                    let path = join_rel(prefix, &a.name)?;
-                    old_out.insert(path.clone(), Endpoint::Blob { oid: a.oid, path });
-                }
+                one_sided(prefix, a, Side::Old, old_out, new_out, children)?;
                 i += 1;
             }
             std::cmp::Ordering::Greater => {
-                if b.is_tree {
-                    let sub = join_git_bytes(prefix, &b.name);
-                    expand_tree(repo, &sub, b.oid, new_out)?;
-                } else if b.is_blob {
-                    let path = join_rel(prefix, &b.name)?;
-                    new_out.insert(path.clone(), Endpoint::Blob { oid: b.oid, path });
-                }
+                one_sided(prefix, b, Side::New, old_out, new_out, children)?;
                 j += 1;
             }
             std::cmp::Ordering::Equal => {
                 if a.is_tree && b.is_tree {
                     if a.oid != b.oid {
-                        let sub = join_git_bytes(prefix, &a.name);
-                        diff_trees(repo, &sub, a.oid, b.oid, old_out, new_out)?;
+                        children.push(TreeWork::Diff {
+                            prefix: join_git_bytes(prefix, &a.name),
+                            old: a.oid,
+                            new: b.oid,
+                        });
                     }
                 } else {
                     match (a.is_blob, b.is_blob) {
                         (true, true) if a.oid != b.oid => {
-                            let path = join_rel(prefix, &a.name)?;
-                            old_out.insert(
-                                path.clone(),
-                                Endpoint::Blob {
-                                    oid: a.oid,
-                                    path: path.clone(),
-                                },
-                            );
-                            new_out.insert(path.clone(), Endpoint::Blob { oid: b.oid, path });
+                            insert_blob(prefix, a, old_out)?;
+                            insert_blob(prefix, b, new_out)?;
                         }
-                        (true, false) => {
-                            let path = join_rel(prefix, &a.name)?;
-                            old_out.insert(path.clone(), Endpoint::Blob { oid: a.oid, path });
-                        }
-                        (false, true) => {
-                            let path = join_rel(prefix, &b.name)?;
-                            new_out.insert(path.clone(), Endpoint::Blob { oid: b.oid, path });
-                        }
+                        // A blob replaced by a non-blob (e.g. a symlink with the same OID).
+                        (true, false) => insert_blob(prefix, a, old_out)?,
+                        (false, true) => insert_blob(prefix, b, new_out)?,
                         _ => {}
                     }
                 }
@@ -354,27 +413,11 @@ fn diff_trees(
             }
         }
     }
-    while i < old_items.len() {
-        let a = &old_items[i];
-        if a.is_tree {
-            let sub = join_git_bytes(prefix, &a.name);
-            expand_tree(repo, &sub, a.oid, old_out)?;
-        } else if a.is_blob {
-            let path = join_rel(prefix, &a.name)?;
-            old_out.insert(path.clone(), Endpoint::Blob { oid: a.oid, path });
-        }
-        i += 1;
+    for a in &old_items[i..] {
+        one_sided(prefix, a, Side::Old, old_out, new_out, children)?;
     }
-    while j < new_items.len() {
-        let b = &new_items[j];
-        if b.is_tree {
-            let sub = join_git_bytes(prefix, &b.name);
-            expand_tree(repo, &sub, b.oid, new_out)?;
-        } else if b.is_blob {
-            let path = join_rel(prefix, &b.name)?;
-            new_out.insert(path.clone(), Endpoint::Blob { oid: b.oid, path });
-        }
-        j += 1;
+    for b in &new_items[j..] {
+        one_sided(prefix, b, Side::New, old_out, new_out, children)?;
     }
     Ok(())
 }
@@ -480,9 +523,12 @@ pub(crate) fn shallow_commits(repo: &gix::Repository) -> Result<HashSet<gix::Obj
         .unwrap_or_default())
 }
 
-/// True if the repository contains any `refs/replace/*` object replacements.
-pub(crate) fn has_replace_refs(repo: &gix::Repository) -> Result<bool> {
-    let refs = repo.references().map_err(err)?;
-    let mut replace = refs.prefixed("refs/replace/").map_err(err)?;
-    Ok(replace.next().is_some())
+/// True if the opened object store substitutes any object through a replacement ref.
+///
+/// `gix` collects replacements at open time from the configured namespace
+/// (`gitoxide.objects.replaceRefBase` / `GIT_REPLACE_REF_BASE`, default `refs/replace/`)
+/// unless `core.useReplaceRefs=false` or `GIT_NO_REPLACE_OBJECTS` disables them, so this is
+/// exactly the set that `find_object` applies.
+pub(crate) fn has_object_replacements(repo: &gix::Repository) -> bool {
+    !repo.objects.ignore_replacements && repo.objects.store_ref().replacements().next().is_some()
 }

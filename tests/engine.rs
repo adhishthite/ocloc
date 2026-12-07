@@ -1348,4 +1348,49 @@ mod git_objects {
         };
         assert_same_with_and_without_blobs(&c, "overlapping roots");
     }
+
+    /// A checkout that honors a replacement writes the replacing blob's bytes (equal size,
+    /// other counts) while the index keeps the original OID, so the entry is stat-clean.
+    /// Serving the original blob would count a comment line as code. Git applies the custom
+    /// namespace through `GIT_REPLACE_REF_BASE`; `gix` through `gitoxide.objects.replaceRefBase`.
+    #[test]
+    fn replacement_refs_in_any_namespace_turn_pack_reads_off() {
+        for base in ["refs/replace/", "refs/custom-replace/"] {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path();
+            init(p);
+            tracked(p, "a.rs", "fn x() {}\n\n");
+            git(p, &["add", "-A"]);
+            git(p, &["commit", "-qm", "a"]);
+            write(p, "other.txt", "// comment\n");
+            let other = git(p, &["hash-object", "-w", "other.txt"]);
+            std::fs::remove_file(p.join("other.txt")).unwrap();
+            git(p, &["repack", "-adq"]);
+            let blob = git(p, &["rev-parse", "HEAD:a.rs"]);
+            git(p, &["config", "gitoxide.objects.replaceRefBase", base]);
+            let name = format!("{base}{}", blob.trim());
+            git(p, &["update-ref", &name, other.trim()]);
+            std::fs::remove_file(p.join("a.rs")).unwrap();
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(p)
+                .args(["checkout", "--", "a.rs"])
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_REPLACE_REF_BASE", base)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            assert_eq!(std::fs::read(p.join("a.rs")).unwrap(), b"// comment\n");
+            // Not racily clean: the index is newer than the checked-out file.
+            let index = File::options().write(true).open(p.join(".git/index"));
+            let later = SystemTime::now() + Duration::from_secs(3600);
+            index.unwrap().set_modified(later).unwrap();
+            assert!(
+                WorktreeBlobs::discover_with(p, LIMIT, &Host::isolated()).is_none(),
+                "{base}"
+            );
+            assert_same_with_and_without_blobs(&cfg(p), base);
+        }
+    }
 }

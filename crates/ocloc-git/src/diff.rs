@@ -261,11 +261,11 @@ pub(crate) fn changes(
             deleted.push(a);
         }
     }
-    let has_replace = repo::has_replace_refs(&shared.to_thread_local())?;
+    let has_replace = repo::has_object_replacements(&shared.to_thread_local());
     let mut rows = Vec::with_capacity(candidates.len());
     let mut need_compare = Vec::new();
     for (a, b, s) in candidates {
-        // Distinct blob/index OIDs always have distinct contents unless `refs/replace/*`
+        // Distinct blob/index OIDs always have distinct contents unless a replacement ref
         // remaps one OID onto another object's bytes.
         let distinct_git_objects = !has_replace
             && matches!(

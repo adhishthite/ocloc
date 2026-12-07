@@ -983,16 +983,21 @@ fn outside_sources_are_safe(repo: &gix::Repository, root: &Path, host: &Host) ->
     if config.string("attr.tree").is_some() {
         return false;
     }
-    // `gix` reads only the `files` ref backend, so `refs.prefixed("refs/replace/")` below
-    // sees an empty store on reftable (or any non-files) repositories. Bail conservatively.
+    // `gix` reads only the `files` ref backend, so the replacement checks below see an
+    // empty store on reftable (or any non-files) repositories. Bail conservatively.
     if config
         .string("extensions.refStorage")
         .is_some_and(|v| !v.eq_ignore_ascii_case(b"files"))
     {
         return false;
     }
-    // `git replace` can substitute a blob with another of equal size while keeping the
-    // original index OID. Bail whenever any `refs/replace/*` reference exists.
+    // `git replace` can make a checkout write another blob's bytes of equal size while the
+    // index keeps the original OID. Bail whenever any `refs/replace/*` reference exists, or
+    // the object store applies a replacement from another namespace
+    // (`GIT_REPLACE_REF_BASE`, `gitoxide.objects.replaceRefBase`).
+    if crate::repo::has_object_replacements(repo) {
+        return false;
+    }
     let Ok(refs) = repo.references() else {
         return false;
     };

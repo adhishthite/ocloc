@@ -1112,3 +1112,106 @@ fn snapshot_skip_vendored_prunes_subtrees_before_reading_them() {
     assert_eq!(paths(&after), paths(&pruned));
     assert_eq!(after.counts, pruned.counts);
 }
+
+fn git_stdin(p: &Path, args: &[&str], input: &[u8]) {
+    use std::io::Write;
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(p)
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn deep_object_trees_do_not_overflow_the_stack() {
+    // Thousands of nested tree levels exist only as Git objects (never checked out), so the
+    // test is independent of filesystem path limits on every platform.
+    const DEPTH: usize = 6000;
+    let d = repo();
+    let p = d.path();
+    let deep = format!("{}deep.rs", "d/".repeat(DEPTH));
+    let mut stream = Vec::new();
+    for (mark, body) in [(1, "fn a() {}\n"), (2, "fn a() {}\nfn b() {}\n")] {
+        stream.extend_from_slice(
+            format!(
+                "commit refs/heads/deep\nmark :{mark}\n\
+                 committer Test <test@example.invalid> 1767268800 +0000\ndata 1\nc\n"
+            )
+            .as_bytes(),
+        );
+        if mark > 1 {
+            stream.extend_from_slice(b"from :1\n");
+        }
+        stream.extend_from_slice(
+            format!("M 100644 inline {deep}\ndata {}\n{body}\n", body.len()).as_bytes(),
+        );
+    }
+    git_stdin(p, &["fast-import", "--quiet"], &stream);
+    git(p, &["symbolic-ref", "HEAD", "refs/heads/deep"]);
+
+    let r = diff(p, range("HEAD~1", "HEAD"));
+    assert_eq!(r.files_total, 1);
+    assert_eq!(r.by_file[0].path, Path::new(&deep));
+    assert_eq!(r.by_file[0].status, DiffStatus::Modified);
+    assert_eq!(r.totals.total_added, 1);
+
+    let rows = compute_hotspots(
+        p,
+        &HotspotOptions {
+            since_days: None,
+            ..Default::default()
+        },
+        Registry::builtin(),
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, Path::new(&deep));
+    assert_eq!(rows[0].commits, 2);
+}
+
+/// Points blob `new` at blob `old`'s bytes, so both OIDs read back identical content.
+fn replaced_blob_repo(replace_ref_base: Option<&str>) -> TempDir {
+    let d = repo();
+    let p = d.path();
+    write(p, "a.rs", "fn a() {}\n");
+    commit(p);
+    let old = git(p, &["rev-parse", "HEAD:a.rs"]);
+    write(p, "a.rs", "fn a() {}\nfn b() {}\n");
+    commit(p);
+    let new = git(p, &["rev-parse", "HEAD:a.rs"]);
+    assert_eq!(diff(p, range("HEAD~1", "HEAD")).files_total, 1);
+    match replace_ref_base {
+        None => git(p, &["replace", &new, &old]),
+        Some(base) => {
+            git(p, &["config", "gitoxide.objects.replaceRefBase", base]);
+            git(p, &["update-ref", &format!("{base}{new}"), &old])
+        }
+    };
+    d
+}
+
+#[test]
+fn replaced_blobs_with_identical_bytes_are_unchanged() {
+    for base in [None, Some("refs/custom-replace/")] {
+        let d = replaced_blob_repo(base);
+        let r = diff(d.path(), range("HEAD~1", "HEAD"));
+        assert_eq!(
+            r.files_total, 0,
+            "replace ref base {base:?}: {:?}",
+            r.by_file
+        );
+    }
+}

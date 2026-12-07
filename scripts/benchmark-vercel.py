@@ -35,6 +35,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -49,6 +50,9 @@ from pathlib import Path
 from typing import Any
 
 MAX_VMS = 8
+
+# A repository name becomes one directory under the worker's clone root.
+SAFE_REPO_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 
 # Approximate relative clone+scan weights for balanced LPT sharding across VMs.
 REPO_CATALOG: dict[str, tuple[str, int]] = {
@@ -260,9 +264,26 @@ def measure_rss_mib(cmd: list[str], env: dict[str, str], time_bin: str | None) -
     return round(int(m.group(1)) / 1024.0, 2) if m else None
 
 
-def clone_repo(repo: dict, dest: Path) -> None:
+SAFE_REPO_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def repo_dir_for(workdir: Path, name: str) -> Path:
+    """Returns `workdir/name` for a single safe path component, else raises ValueError."""
+    if not SAFE_REPO_NAME.match(name) or name in (".", ".."):
+        raise ValueError(f"unsafe repository name {name!r}")
+    return workdir / name
+
+
+def remove_repo_dir(workdir: Path, dest: Path) -> None:
+    """Deletes `dest` only when it resolves to a direct child of `workdir`."""
+    if dest.resolve().parent != workdir.resolve():
+        raise ValueError(f"refusing to delete {dest} outside {workdir}")
+    shutil.rmtree(dest, ignore_errors=True)
+
+
+def clone_repo(repo: dict, workdir: Path, dest: Path) -> None:
     if dest.exists():
-        shutil.rmtree(dest)
+        remove_repo_dir(workdir, dest)
     depth = repo["depth"]
     cmd = ["git", "clone", "-q"]
     if depth and depth > 0:
@@ -303,10 +324,10 @@ def main() -> None:
     results = []
     for repo in cfg["repos"]:
         rname = repo["name"]
-        repo_dir = workdir / rname
+        repo_dir = repo_dir_for(workdir, rname)
         print(f"[worker] cloning {rname} (depth={repo['depth']})...", flush=True)
         clone_t0 = time.perf_counter()
-        clone_repo(repo, repo_dir)
+        clone_repo(repo, workdir, repo_dir)
         clone_secs = round(time.perf_counter() - clone_t0, 2)
 
         commit = subprocess.check_output(
@@ -325,7 +346,7 @@ def main() -> None:
 
         for wl in cfg["workloads"]:
             wname = wl["name"]
-            if repo["depth"] > 0 and repo["depth"] < wl.get("min_depth", 1):
+            if 0 < repo["depth"] < wl.get("min_depth", 1):
                 repo_entry["workloads"][wname] = {
                     "skipped": f"clone depth {repo['depth']} < required {wl['min_depth']}"
                 }
@@ -413,9 +434,15 @@ def main() -> None:
                 first_line = (err_msg.strip().splitlines() or [f"exit {exc.returncode}"])[0][:160]
                 repo_entry["workloads"][wname] = {"error": f"exit {exc.returncode}: {first_line}"}
                 print(f"[worker] ERROR {rname} / {wname}: {first_line}", flush=True)
+            except (ValueError, OSError) as exc:
+                # Non-JSON parity output (json.JSONDecodeError is a ValueError) or a tool
+                # that cannot start: record it and keep going so out.json is still written.
+                msg = f"{type(exc).__name__}: {exc}"[:160]
+                repo_entry["workloads"][wname] = {"error": msg}
+                print(f"[worker] ERROR {rname} / {wname}: {msg}", flush=True)
 
         # Free disk space immediately before cloning the next repo on this VM.
-        shutil.rmtree(repo_dir, ignore_errors=True)
+        remove_repo_dir(workdir, repo_dir)
         results.append(repo_entry)
 
     payload = {
@@ -598,7 +625,7 @@ class SandboxManager:
         self.run_cli(["remove"] + names, check=False)
 
 
-def parse_repo_spec(raw: str, default_depth: int) -> RepoSpec:
+def _repo_spec(raw: str, default_depth: int) -> RepoSpec:
     depth = default_depth
     spec = raw
     if "@" in spec:
@@ -624,6 +651,42 @@ def parse_repo_spec(raw: str, default_depth: int) -> RepoSpec:
     return RepoSpec(name=name, url=spec, depth=depth, weight=6)
 
 
+def parse_repo_spec(raw: str, default_depth: int) -> RepoSpec:
+    spec = _repo_spec(raw, default_depth)
+    if not SAFE_REPO_NAME.match(spec.name) or spec.name in (".", ".."):
+        raise ValueError(
+            f"repository name {spec.name!r} from {raw!r} must be one path component of "
+            "[A-Za-z0-9._-] (not '.' or '..'); use NAME=URL to choose one"
+        )
+    if spec.depth < 0:
+        raise ValueError(f"clone depth must be >= 0 in {raw!r}")
+    return spec
+
+
+FORMAT_FLAGS = ("--json", "--csv", "--markdown")
+
+
+def strip_format_args(tokens: list[str]) -> list[str]:
+    """Drops output-format options (`--format X`, `--format=X`, `--json`, `--csv`,
+    `--markdown`) before a `--` separator; pathspecs after it are kept verbatim."""
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        if t == "--":
+            out.extend(tokens[i:])
+            break
+        if t == "--format":
+            i += 2
+            continue
+        if t.startswith("--format=") or t in FORMAT_FLAGS:
+            i += 1
+            continue
+        out.append(t)
+        i += 1
+    return out
+
+
 def parse_workload(raw: str) -> dict[str, Any]:
     if raw in WORKLOAD_PRESETS:
         w = dict(WORKLOAD_PRESETS[raw])
@@ -639,12 +702,12 @@ def parse_workload(raw: str) -> dict[str, Any]:
     if "{repo}" not in tokens:
         tokens.append("{repo}")
     subcommands = {"diff", "compare", "history", "hotspots", "tree", "context", "brief", "explain"}
-    if any(t in ("--format", "--json", "--csv") for t in tokens):
-        parity_args = list(tokens)
-    elif tokens and tokens[0] in subcommands:
-        parity_args = [tokens[0], "--format", "json"] + tokens[1:]
+    # Timing keeps the requested format; parity always compares JSON.
+    base = strip_format_args(tokens)
+    if base and base[0] in subcommands:
+        parity_args = [base[0], "--format", "json"] + base[1:]
     else:
-        parity_args = ["--format", "json"] + tokens
+        parity_args = ["--format", "json"] + base
     return {
         "name": name,
         "args": tokens,
@@ -652,6 +715,34 @@ def parse_workload(raw: str) -> dict[str, Any]:
         "supports_external": False,
         "min_depth": 1,
     }
+
+
+def depth_skip_reason(depth: int, workload: dict[str, Any]) -> str | None:
+    """Why a clone of `depth` (0 = full) cannot run `workload`, or None if it can."""
+    need = workload.get("min_depth", 1)
+    if 0 < depth < need:
+        return f"clone depth {depth} < required {need}"
+    return None
+
+
+def runnable_pairs(
+    repos: list[RepoSpec], workloads: list[dict[str, Any]], targets: list[BinaryTarget]
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Splits (repo, workload) pairs into those that will collect samples and skip notes."""
+    has_ocloc = any(t.is_ocloc for t in targets)
+    has_external = any(not t.is_ocloc for t in targets)
+    runnable: list[tuple[str, str]] = []
+    skipped: list[str] = []
+    for r in repos:
+        for w in workloads:
+            reason = depth_skip_reason(r.depth, w)
+            if reason is None and not (has_ocloc or (has_external and w.get("supports_external"))):
+                reason = "no target supports this workload"
+            if reason is None:
+                runnable.append((r.name, w["name"]))
+            else:
+                skipped.append(f"{r.name} / {w['name']}: {reason}")
+    return runnable, skipped
 
 
 def shard_repos_lpt(repos: list[RepoSpec], num_vms: int) -> list[list[RepoSpec]]:
@@ -666,15 +757,40 @@ def shard_repos_lpt(repos: list[RepoSpec], num_vms: int) -> list[list[RepoSpec]]
     return [b for b in buckets if b]
 
 
+# Untracked top-level directories that never belong in a build archive.
+WORKTREE_SKIP_TOP = {"shots", "node_modules", "target"}
+
+
+def _clean_tarinfo(info: tarfile.TarInfo) -> tarfile.TarInfo:
+    """Drops host ownership metadata from archived files."""
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    return info
+
+
 def create_ref_archive(repo_dir: Path, ref: str, out_tar: Path) -> None:
     """Exports a git ref (or working tree if ref == 'WORKTREE') into a gzipped tarball."""
     if ref.upper() == "WORKTREE":
-        # Pack tracked + untracked non-ignored files, excluding target/ and .git/
+        # Only tracked and untracked non-ignored files, as Git reports them, so ignored
+        # secrets (.env, credentials) and build output never leave this machine.
+        listing = subprocess.run(
+            ["git", "-C", str(repo_dir), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            check=True,
+            stdout=subprocess.PIPE,
+        ).stdout
+        rel_paths = sorted(
+            p
+            for p in set(listing.decode("utf-8", "surrogateescape").split("\0"))
+            if p and p.split("/", 1)[0] not in WORKTREE_SKIP_TOP
+        )
         with tarfile.open(out_tar, "w:gz") as tf:
-            for item in repo_dir.iterdir():
-                if item.name in (".git", "target", "shots", "node_modules"):
+            for rel in rel_paths:
+                path = repo_dir / rel
+                # Deleted tracked files are absent; symlinks and submodule gitlinks are
+                # skipped so nothing outside the listed regular files is archived.
+                if path.is_symlink() or not path.is_file():
                     continue
-                tf.add(item, arcname=item.name)
+                tf.add(path, arcname=rel, recursive=False, filter=_clean_tarinfo)
         return
     subprocess.run(
         ["git", "-C", str(repo_dir), "archive", "--format=tar.gz", "-o", str(out_tar), ref],
@@ -917,7 +1033,8 @@ def render_markdown(
 
 
 def compute_exit_code(all_repos: list[dict[str, Any]]) -> int:
-    """Returns 2 on parity mismatch, 1 on any errored workload, else 0."""
+    """Returns 2 on parity mismatch, 1 on any errored workload or when no workload
+    collected a timing sample (all skipped or empty), else 0."""
     parity_failed = any(
         not pv["ok"]
         for r in all_repos
@@ -933,7 +1050,17 @@ def compute_exit_code(all_repos: list[dict[str, Any]]) -> int:
         for w in r.get("workloads", {}).values()
         if isinstance(w, dict)
     )
-    return 1 if workload_errored else 0
+    if workload_errored:
+        return 1
+    sampled = any(
+        tool.get("samples_ms")
+        for r in all_repos
+        for w in r.get("workloads", {}).values()
+        if isinstance(w, dict)
+        for tool in w.get("tools", {}).values()
+        if isinstance(tool, dict)
+    )
+    return 0 if sampled else 1
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -1074,11 +1201,23 @@ def main(argv: list[str]) -> int:
     raw_repos.extend(args.repo)
     if not raw_repos:
         raw_repos = SUITES["smoke"]
-    repos = [parse_repo_spec(r, args.clone_depth) for r in raw_repos]
+    try:
+        repos = [parse_repo_spec(r, args.clone_depth) for r in raw_repos]
+        raw_workloads = args.workload or ["default"]
+        workloads = [parse_workload(w) for w in raw_workloads]
+    except ValueError as exc:
+        sys.exit(f"error: {exc}")
 
-    # Parse workloads.
-    raw_workloads = args.workload or ["default"]
-    workloads = [parse_workload(w) for w in raw_workloads]
+    # Fail before any VM starts if no (repo, workload) pair can collect samples.
+    runnable, skipped = runnable_pairs(repos, workloads, targets)
+    for note in skipped:
+        print(f"warning: will skip {note}", file=sys.stderr)
+    if not runnable:
+        sys.exit(
+            "error: every (repo, workload) pair would be skipped, so no samples would be "
+            "collected. Raise --clone-depth (0 = full clone) or set a per-repo depth "
+            "(REPO@N or REPO@full), or add a target that supports the workload."
+        )
 
     # Parse extra env.
     extra_env: dict[str, str] = {}
