@@ -889,6 +889,11 @@ fn hotspots_ignore_unrelated_deleted_file_at_same_path() {
 fn history_and_hotspots_stop_at_shallow_boundary() {
     let origin = repo();
     let op = origin.path();
+    write(
+        op,
+        "untouched.rs",
+        "fn huge() {\n    if true {}\n    if true {}\n    if true {}\n}\n",
+    );
     for i in 1..=4 {
         write(op, "a.rs", format!("fn f{i}() {{ if true {{}} }}\n"));
         commit(op);
@@ -914,9 +919,12 @@ fn history_and_hotspots_stop_at_shallow_boundary() {
         Registry::builtin(),
     )
     .unwrap();
+    // Commit 3 is the shallow boundary (missing parent commit 2), so only commit 4 is diffed
+    // and `untouched.rs` must not be inflated as if added at the shallow boundary.
     assert_eq!(hotspots.len(), 1);
     assert_eq!(hotspots[0].path, Path::new("a.rs"));
-    assert_eq!(hotspots[0].commits, 2);
+    assert_eq!(hotspots[0].commits, 1);
+    assert_eq!(hotspots[0].churn, 2);
 }
 
 #[test]

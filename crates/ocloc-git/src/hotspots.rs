@@ -82,11 +82,12 @@ pub fn compute_hotspots(
             .map_err(err)?
             .peel_to_commit()
             .map_err(err)?;
-        let parent = if shallow.contains(&oid) {
-            None
-        } else {
-            c.parent_ids().next().map(|p| p.detach())
-        };
+        let parent = c.parent_ids().next().map(|p| p.detach());
+        if shallow.contains(&oid) && parent.is_some() {
+            // Shallow clone boundary: its real parent is absent from the object store.
+            // Diffing against an empty tree would count the entire codebase as churn.
+            break;
+        }
         let (old_tree, new_tree) = repo::tree_diff(&r, parent, Some(oid))?;
         let changes = diff::changes(&shared, old_tree, new_tree, true)?;
         let rows = changes

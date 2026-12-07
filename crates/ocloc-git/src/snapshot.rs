@@ -123,50 +123,48 @@ pub fn scan_revision(
         .collect::<Result<Vec<_>>>()?;
     let rows = entries
         .par_iter()
-        .map_init(
-            || shared.to_thread_local(),
-            |r, e| {
-                let p = e.path().expect("blob path");
-                if !matches_extension(p, &filter.extensions) {
-                    return Ok(None);
-                }
-                let bytes = e.read(r)?;
-                let size = bytes.len() as u64;
-                if filter.min_size.is_some_and(|min| size < min)
-                    || filter.max_size.is_some_and(|max| size > max)
-                {
-                    return Ok(None);
-                }
-                if ocloc_core::is_binary(&bytes) {
-                    return Ok(None);
-                }
-                let Some(lang) = reg.detect(p, &bytes) else {
-                    return Ok(None);
-                };
-                let language = reg.name(lang).to_owned();
-                if filter
-                    .languages
-                    .as_ref()
-                    .is_some_and(|s| !s.contains(&language))
-                {
-                    return Ok(None);
-                }
-                if filter
-                    .exclude_languages
-                    .as_ref()
-                    .is_some_and(|s| s.contains(&language))
-                {
-                    return Ok(None);
-                }
-                let mut report = ocloc_core::scan_bytes(reg, lang, &bytes, opts);
-                report.class = reg.classify_file(p, &bytes, Some(lang), None);
-                Ok(Some(SnapshotFile {
-                    path: p.into(),
-                    language,
-                    report,
-                }))
-            },
-        )
+        .map(|e| {
+            let p = e.path().expect("blob path");
+            if !matches_extension(p, &filter.extensions) {
+                return Ok(None);
+            }
+            let r = shared.to_thread_local();
+            let bytes = e.read(&r)?;
+            let size = bytes.len() as u64;
+            if filter.min_size.is_some_and(|min| size < min)
+                || filter.max_size.is_some_and(|max| size > max)
+            {
+                return Ok(None);
+            }
+            if ocloc_core::is_binary(&bytes) {
+                return Ok(None);
+            }
+            let Some(lang) = reg.detect(p, &bytes) else {
+                return Ok(None);
+            };
+            let language = reg.name(lang).to_owned();
+            if filter
+                .languages
+                .as_ref()
+                .is_some_and(|s| !s.contains(&language))
+            {
+                return Ok(None);
+            }
+            if filter
+                .exclude_languages
+                .as_ref()
+                .is_some_and(|s| s.contains(&language))
+            {
+                return Ok(None);
+            }
+            let mut report = ocloc_core::scan_bytes(reg, lang, &bytes, opts);
+            report.class = reg.classify_file(p, &bytes, Some(lang), None);
+            Ok(Some(SnapshotFile {
+                path: p.into(),
+                language,
+                report,
+            }))
+        })
         .collect::<Result<Vec<_>>>()?
         .into_iter()
         .flatten()
@@ -261,7 +259,10 @@ pub fn compare_revisions(
     let list_a: Vec<_> = entries_a.values().collect();
     let scanned_a: Vec<Option<SnapshotFile>> = list_a
         .par_iter()
-        .map_init(|| shared.to_thread_local(), |r, e| scan_one(r, e))
+        .map(|e| {
+            let r = shared.to_thread_local();
+            scan_one(&r, e)
+        })
         .collect::<Result<Vec<_>>>()?;
 
     // Index base results by `(path, oid)` so unchanged files in `b` are never re-read or rescanned.
@@ -298,7 +299,10 @@ pub fn compare_revisions(
     if !to_scan_b.is_empty() {
         let fresh_b: Vec<SnapshotFile> = to_scan_b
             .par_iter()
-            .map_init(|| shared.to_thread_local(), |r, e| scan_one(r, e))
+            .map(|e| {
+                let r = shared.to_thread_local();
+                scan_one(&r, e)
+            })
             .collect::<Result<Vec<_>>>()?
             .into_iter()
             .flatten()
