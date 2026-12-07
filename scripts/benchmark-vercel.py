@@ -144,6 +144,8 @@ WORKLOAD_PRESETS: dict[str, dict[str, Any]] = {
 # Runs strictly serial, rotated rounds with Peak RSS via `/usr/bin/time -v` and
 # optional JSON parity checks against the baseline binary.
 REMOTE_WORKER_SCRIPT = r'''#!/usr/bin/env python3
+from __future__ import annotations
+
 import hashlib
 import json
 import os
@@ -716,10 +718,12 @@ def build_refs_in_sandbox(
                 f"set -euo pipefail; "
                 f"export PATH=\"$HOME/.cargo/bin:$PATH\"; "
                 f"rm -rf /tmp/ocloc-build/src && mkdir -p /tmp/ocloc-build/src; "
-                f"tar -xzf /tmp/ocloc-build/{tar_path.name} -C /tmp/ocloc-build/src; "
+                f"tar --touch -xzf /tmp/ocloc-build/{tar_path.name} -C /tmp/ocloc-build/src; "
                 f"cd /tmp/ocloc-build/src; "
+                f"CARGO_TARGET_DIR=/tmp/ocloc-build/target cargo clean --release -p ocloc -p ocloc-core -p ocloc-git 2>/dev/null || true; "
                 f"CARGO_TARGET_DIR=/tmp/ocloc-build/target cargo build --release --bin ocloc{feat_flags}; "
                 f"cp /tmp/ocloc-build/target/release/ocloc /tmp/ocloc-bins/ocloc-{target.label}; "
+                f"sha256sum /tmp/ocloc-bins/ocloc-{target.label}; "
                 f"ls -lh /tmp/ocloc-bins/ocloc-{target.label}"
             )
             print(f"[build] compiling {target.label} (fat-LTO --release)...", flush=True)
