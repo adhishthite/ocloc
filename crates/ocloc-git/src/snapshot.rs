@@ -20,6 +20,9 @@ pub struct SnapshotFilter {
     pub languages: Option<HashSet<String>>,
     pub pathspecs: Vec<String>,
     pub include_all_classes: bool,
+    /// Prune vendored directories (`node_modules`, `vendor`, ...) while walking the
+    /// revision's tree, before their tree or blob objects are read.
+    pub skip_vendored: bool,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct SnapshotFile {
@@ -111,7 +114,9 @@ pub fn scan_revision(
     let shared = repo::open(path)?;
     let r = shared.to_thread_local();
     let oid = repo::resolve(&r, rev)?;
-    let entries: Vec<_> = repo::tree(&r, Some(oid))?.into_values().collect();
+    let entries: Vec<_> = repo::tree_pruned(&r, Some(oid), filter.skip_vendored)?
+        .into_values()
+        .collect();
     let mut matcher = PathMatcher::new(&r, &filter.pathspecs)?;
     let entries = entries
         .into_iter()

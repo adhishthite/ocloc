@@ -239,6 +239,123 @@ fn subcommands_produce_json() {
     assert!(String::from_utf8_lossy(&o.stdout).contains("ocloc"));
 }
 
+/// `node_modules/` at two depths, unignored, plus a regular file named `vendor`.
+fn vendored_project() -> tempfile::TempDir {
+    let d = project();
+    let r = d.path();
+    write(r, "src/main.rs", RUST);
+    write(r, "node_modules/react/index.js", "let a = 1;\n");
+    write(r, "packages/app/node_modules/dep/b.js", "let b = 2;\n");
+    write(r, "tools/vendor", "#!/bin/sh\necho hi\n");
+    d
+}
+
+#[test]
+fn skip_vendored_prunes_and_conflicts_with_all() {
+    let d = vendored_project();
+    let r = d.path();
+    let v = json(&ocloc(r, &["--json", "--by-file"]));
+    assert_eq!(v["hidden"]["vendored_files"], 2);
+
+    let v = json(&ocloc(
+        r,
+        &["--skip-vendored", "--json", "--by-file", "--stats"],
+    ));
+    assert_eq!(v["hidden"]["vendored_files"], 0);
+    assert_eq!(v["totals"]["files"], 2);
+    assert_eq!(v["stats"]["files_visited"], 2);
+    let paths: Vec<&str> = v["by_file"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert!(paths.contains(&"tools/vendor"), "{paths:?}");
+
+    // An explicit vendored root is still scanned.
+    let v = json(&ocloc(r, &["--skip-vendored", "--json", "node_modules"]));
+    assert_eq!(v["totals"]["files"], 1);
+    assert_eq!(v["hidden"]["vendored_files"], 0);
+
+    // Both on the command line is a usage error (1), for every command that has both.
+    for args in [
+        &["--all", "--skip-vendored"][..],
+        &["--skip-vendored", "--all", "--json"],
+        &["tree", "--all", "--skip-vendored"],
+    ] {
+        let o = ocloc(r, args);
+        assert_eq!(code(&o), 1, "{args:?}");
+        assert!(
+            stderr(&o).contains("--skip-vendored cannot be used with --all"),
+            "{}",
+            stderr(&o)
+        );
+    }
+
+    // Commands built on scans accept the flag.
+    let t = json(&ocloc(r, &["tree", "--skip-vendored", "--json"]));
+    assert_eq!(t["files"], 2);
+    let c = json(&ocloc(r, &["context", "--skip-vendored", "--json"]));
+    assert!(
+        c["included"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| !f["path"].as_str().unwrap().contains("node_modules/"))
+    );
+    let b = json(&ocloc(r, &["brief", "--skip-vendored", "--json"]));
+    assert!(b.is_object());
+
+    let o = ocloc(r, &["--help"]);
+    assert!(String::from_utf8_lossy(&o.stdout).contains("--skip-vendored"));
+}
+
+#[test]
+fn skip_vendored_and_all_from_config_yield_to_the_command_line() {
+    let d = vendored_project();
+    let r = d.path();
+    write(r, ".ocloc.toml", "[defaults]\nskip_vendored = true\n");
+    let v = json(&ocloc(r, &["--json"]));
+    assert_eq!(v["hidden"]["vendored_files"], 0);
+    assert_eq!(v["totals"]["files"], 2);
+    assert_eq!(v["included_all_classes"], false);
+    // CLI `--all` wins over configured `skip_vendored`: vendored files are read and counted.
+    let v = json(&ocloc(r, &["--all", "--json"]));
+    assert_eq!(v["included_all_classes"], true);
+    assert_eq!(v["totals"]["files"], 4);
+
+    write(r, ".ocloc.toml", "[defaults]\nall = true\n");
+    let v = json(&ocloc(r, &["--json"]));
+    assert_eq!(v["totals"]["files"], 4);
+    // CLI `--skip-vendored` wins over configured `all`, and turns it off.
+    let v = json(&ocloc(r, &["--skip-vendored", "--json"]));
+    assert_eq!(v["included_all_classes"], false);
+    assert_eq!(v["totals"]["files"], 2);
+    assert_eq!(v["hidden"]["vendored_files"], 0);
+
+    // One file that enables both is rejected.
+    write(
+        r,
+        ".ocloc.toml",
+        "[defaults]\nall = true\nskip_vendored = true\n",
+    );
+    let o = ocloc(r, &["--json"]);
+    assert_eq!(code(&o), 1);
+    assert!(stderr(&o).contains("cannot both be true"), "{}", stderr(&o));
+
+    // A project layer overrides the user layer's opposite choice.
+    let user = r.join(".no-user-config/ocloc");
+    fs::create_dir_all(&user).unwrap();
+    fs::write(user.join("config.toml"), "[defaults]\nall = true\n").unwrap();
+    write(r, ".ocloc.toml", "[defaults]\nskip_vendored = true\n");
+    let v = json(&ocloc(r, &["--json"]));
+    assert_eq!(v["included_all_classes"], false);
+    assert_eq!(v["totals"]["files"], 2);
+    let printed = String::from_utf8_lossy(&ocloc(r, &["config", "--print"]).stdout).into_owned();
+    assert!(printed.contains("skip_vendored = true"), "{printed}");
+    assert!(!printed.contains("all = true"), "{printed}");
+}
+
 #[cfg(feature = "git")]
 mod git_cmds {
     use super::*;
@@ -384,6 +501,65 @@ mod git_cmds {
         assert_eq!(v.as_array().unwrap().len(), 2);
         let o = ocloc(r, &["hotspots", "--since-days", "0", "--json"]);
         json(&o);
+    }
+
+    #[test]
+    fn skip_vendored_with_committed_node_modules() {
+        let d = repo();
+        let r = d.path();
+        for i in 0..20 {
+            write(r, &format!("node_modules/m{i}/index.js"), "let a = 1;\n");
+            write(
+                r,
+                &format!("packages/a/node_modules/d{i}/b.js"),
+                "let b = 2;\n",
+            );
+        }
+        write(r, "tools/vendor", "#!/bin/sh\necho hi\n");
+        git(r, &["add", "-A"]);
+        git(r, &["commit", "-qm", "vendored"]);
+        git(r, &["repack", "-adq"]);
+
+        // --rev: pruned during tree traversal.
+        let v = json(&ocloc(r, &["--rev", "HEAD", "--json"]));
+        assert_eq!(v["hidden"]["vendored_files"], 40);
+        let v = json(&ocloc(r, &["--rev", "HEAD", "--skip-vendored", "--json"]));
+        assert_eq!(v["hidden"]["vendored_files"], 0);
+        assert_eq!(v["stats"]["files_visited"], 3);
+        let rev_totals = v["totals"]["counts"].clone();
+        assert_eq!(
+            code(&ocloc(r, &["--rev", "HEAD", "--skip-vendored", "--all"])),
+            1
+        );
+
+        // Working tree: pack reads on and off agree, at any thread count, and match --rev.
+        let scan = |objects: &str, threads: &str| {
+            let o = cmd(
+                r,
+                &[
+                    "--skip-vendored",
+                    "--json",
+                    "--by-file",
+                    "--stats",
+                    "-j",
+                    threads,
+                ],
+            )
+            .env("OCLOC_GIT_OBJECTS", objects)
+            .output()
+            .unwrap();
+            let mut v = json(&o);
+            v["stats"]["elapsed_seconds"] = Value::Null;
+            v
+        };
+        let reference = scan("0", "1");
+        assert_eq!(reference["hidden"]["vendored_files"], 0);
+        assert_eq!(reference["totals"]["counts"], rev_totals);
+        for objects in ["0", "1"] {
+            for threads in ["1", "4"] {
+                assert_eq!(scan(objects, threads), reference, "{objects} -j {threads}");
+            }
+        }
     }
 
     #[test]

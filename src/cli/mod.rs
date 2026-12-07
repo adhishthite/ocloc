@@ -228,6 +228,19 @@ impl Env {
                 (None, None) => Ok(None),
             }
         };
+        // `--all` counts vendored files and `--skip-vendored` never reads them. Both on the
+        // command line is a usage error; otherwise a flag overrides the configured other.
+        let cli_all = analysis.is_some_and(|a| a.all);
+        if cli_all && f.skip_vendored {
+            bail!("--skip-vendored cannot be used with --all");
+        }
+        let (include_all_classes, skip_vendored) = if cli_all {
+            (true, false)
+        } else if f.skip_vendored {
+            (false, true)
+        } else {
+            (d.all.unwrap_or(false), d.skip_vendored.unwrap_or(false))
+        };
         Ok(ScanConfig {
             paths,
             ext: pick(&f.ext, &d.ext),
@@ -242,12 +255,13 @@ impl Env {
             min_size: size(f.min_size, &d.min_size, "min_size")?,
             max_size: size(f.max_size, &d.max_size, "max_size")?,
             skip_empty: f.skip_empty || d.skip_empty.unwrap_or(false),
+            skip_vendored,
             dedup: f.dedup || d.dedup.unwrap_or(false),
             threads: f.threads.or(d.threads).unwrap_or(0),
             scan: self.scan_options(analysis),
             tokens: analysis.and_then(|a| a.tokens).or(d.tokens),
             tokens_budget: None,
-            include_all_classes: analysis.is_some_and(|a| a.all) || d.all.unwrap_or(false),
+            include_all_classes,
             collect_files: false,
             sort: d.sort.unwrap_or_default(),
             verbose: self.global.verbose,
@@ -546,6 +560,7 @@ mod git_cmds {
                 languages: self.lang_names(&cfg.langs),
                 pathspecs,
                 include_all_classes: cfg.include_all_classes,
+                skip_vendored: cfg.skip_vendored,
             };
             let opts = ScanOptions {
                 compute_tokens: cfg.tokens.is_some(),

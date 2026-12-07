@@ -106,6 +106,7 @@ Download archives for macOS (`aarch64`, `x86_64`), Linux (`x86_64`, `aarch64`), 
 ocloc .                                     # Scan current directory
 ocloc src crates tests                      # Scan multiple paths
 ocloc . --all                               # Include generated, vendored & minified files
+ocloc . --skip-vendored                     # Never read node_modules/, vendor/, third_party/, ... (not with --all)
 ocloc . --docstrings=code                   # Count Python/Elixir docstrings as code
 ocloc . --embedded split                    # Attribute <script>/<style> & fenced blocks to child languages
 ocloc . --by-file --sort code --top 20      # Top 20 files by code lines
@@ -255,7 +256,7 @@ block_comments = [["/*", "*/"]]
 
 ## Notable Defaults
 
-- **Generated, vendored, and minified files** (`Cargo.lock`, `package-lock.json`, `vendor/`, `node_modules/`, `*.pb.go`, `@generated` header comments, minified bundles) are excluded from headline totals and summarized in a footer. Pass `--all` to include them.
+- **Generated, vendored, and minified files** (`Cargo.lock`, `package-lock.json`, `vendor/`, `node_modules/`, `*.pb.go`, `@generated` header comments, minified bundles) are excluded from headline totals and summarized in a footer. Pass `--all` to include them. To avoid reading them at all (for example a committed or unignored `node_modules/`), pass `--skip-vendored` or set `skip_vendored = true` under `[defaults]`: vendored directories below each scan root are pruned during traversal (and during the tree walk for `--rev`), so they are not listed, opened, or inflated from Git. A scan root is always scanned, even when it is itself a vendored directory. `--all` and `--skip-vendored` together are a usage error; between configuration layers and the command line, the higher-precedence setting wins.
 - **Python & Elixir docstrings**: statement-position docstrings count as `comment` (and are also tracked in the `doc` sub-count). Assigned triple-quoted strings always count as `code`, and `#` inside triple-quoted strings is never a comment. Pass `--docstrings=code` to count docstrings as code.
 - **Git-object reads (macOS)**: in a Git work tree, files that `git status` would call unmodified are read from Git packs instead of being opened, because `open` dominates scan time on macOS APFS. The bytes are identical, so every count is identical. Set `OCLOC_GIT_OBJECTS=0` to turn this off, or `OCLOC_GIT_OBJECTS=1` to turn it on for other Unix systems. See the [architecture guide](https://github.com/adhishthite/ocloc/blob/main/documentation/ARCHITECTURE.md) for the exact rules.
 - **Deterministic output**: tables omit timestamps and timings unless `--stats` is passed, so outputs are diffable and cache-friendly.

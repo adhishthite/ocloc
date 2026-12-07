@@ -153,6 +153,10 @@ pub struct FilterArgs {
     /// Do not count empty files in language totals
     #[arg(long)]
     pub skip_empty: bool,
+    /// Do not enter vendored directories (node_modules, vendor, third_party, ...) below
+    /// a scan root; their files are never read. Cannot be combined with --all
+    #[arg(long)]
+    pub skip_vendored: bool,
     /// Count files with identical content once
     #[arg(long)]
     pub dedup: bool,

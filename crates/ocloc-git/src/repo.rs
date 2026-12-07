@@ -76,6 +76,59 @@ pub(crate) fn resolve(repo: &gix::Repository, rev: &str) -> Result<gix::ObjectId
 }
 pub(crate) type Entries = BTreeMap<PathBuf, Endpoint>;
 pub(crate) fn tree(repo: &gix::Repository, oid: Option<gix::ObjectId>) -> Result<Entries> {
+    tree_pruned(repo, oid, false)
+}
+
+/// Records every entry like [`gix::traverse::tree::Recorder`], but with `skip_vendored`
+/// does not descend into vendored subtrees, so their tree and blob objects are never read.
+struct PruningRecorder {
+    inner: gix::traverse::tree::Recorder,
+    skip_vendored: bool,
+}
+
+impl gix::traverse::tree::Visit for PruningRecorder {
+    fn pop_back_tracked_path_and_set_current(&mut self) {
+        self.inner.pop_back_tracked_path_and_set_current();
+    }
+    fn pop_front_tracked_path_and_set_current(&mut self) {
+        self.inner.pop_front_tracked_path_and_set_current();
+    }
+    fn push_back_tracked_path_component(&mut self, component: &gix::bstr::BStr) {
+        self.inner.push_back_tracked_path_component(component);
+    }
+    fn push_path_component(&mut self, component: &gix::bstr::BStr) {
+        self.inner.push_path_component(component);
+    }
+    fn pop_path_component(&mut self) {
+        self.inner.pop_path_component();
+    }
+    fn visit_tree(
+        &mut self,
+        entry: &gix::objs::tree::EntryRef<'_>,
+    ) -> gix::traverse::tree::visit::Action {
+        if self.skip_vendored
+            && ocloc_core::DirClassFlags::is_vendored_dir_bytes(entry.filename.as_bytes())
+        {
+            // Neither record nor queue the subtree: its object is never looked up.
+            return std::ops::ControlFlow::Continue(false);
+        }
+        self.inner.visit_tree(entry)
+    }
+    fn visit_nontree(
+        &mut self,
+        entry: &gix::objs::tree::EntryRef<'_>,
+    ) -> gix::traverse::tree::visit::Action {
+        self.inner.visit_nontree(entry)
+    }
+}
+
+/// Blobs of a commit's tree. With `skip_vendored`, vendored directories at any depth
+/// (`node_modules`, `vendor`, ...) are pruned during traversal.
+pub(crate) fn tree_pruned(
+    repo: &gix::Repository,
+    oid: Option<gix::ObjectId>,
+    skip_vendored: bool,
+) -> Result<Entries> {
     let Some(oid) = oid else {
         return Ok(Entries::new());
     };
@@ -85,8 +138,13 @@ pub(crate) fn tree(repo: &gix::Repository, oid: Option<gix::ObjectId>) -> Result
         .peel_to_commit()
         .map_err(err)?;
     let tree = commit.tree().map_err(err)?;
+    let mut recorder = PruningRecorder {
+        inner: gix::traverse::tree::Recorder::default(),
+        skip_vendored,
+    };
+    tree.traverse().breadthfirst(&mut recorder).map_err(err)?;
     let mut entries = Entries::new();
-    for e in tree.traverse().breadthfirst.files().map_err(err)? {
+    for e in recorder.inner.records {
         if !e.mode.is_blob() {
             continue;
         }

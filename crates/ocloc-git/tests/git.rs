@@ -1031,3 +1031,84 @@ fn absent_diff_shortcut_handles_embedded_split_and_unknown_text() {
     assert_eq!(html_del.delta.churn, 5);
     assert_eq!(html_del.delta.code_net, -4);
 }
+
+/// Deletes the loose object `oid` so any attempt to read it fails.
+fn delete_loose_object(p: &Path, oid: &str) {
+    let path = p.join(".git/objects").join(&oid[..2]).join(&oid[2..]);
+    fs::remove_file(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+}
+
+#[test]
+fn snapshot_skip_vendored_prunes_subtrees_before_reading_them() {
+    let d = repo();
+    let p = d.path();
+    write(p, "src/main.rs", "fn main() {}\n");
+    write(p, "node_modules/react/index.js", "let a = 1;\n");
+    write(p, "packages/a/src/lib.rs", "fn a() {}\n");
+    write(p, "packages/a/node_modules/dep/b.js", "let b = 2;\n");
+    write(p, "third_party/z.c", "int z;\n");
+    // Regular files named like vendored directories are not pruned.
+    write(p, "tools/vendor", "#!/bin/sh\necho hi\n");
+    write(p, "packages/a/node_modules.py", "x = 1\n");
+    commit(p);
+    let scan = |skip_vendored| {
+        scan_revision(
+            p,
+            "HEAD",
+            Registry::builtin(),
+            &ScanOptions::default(),
+            &SnapshotFilter {
+                skip_vendored,
+                include_all_classes: true,
+                ..Default::default()
+            },
+        )
+    };
+    let paths = |r: &SnapshotReport| -> Vec<String> {
+        r.by_file
+            .iter()
+            .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+            .collect()
+    };
+
+    let all = scan(false).unwrap();
+    assert_eq!(all.files, 7, "{:?}", paths(&all));
+    let vendored = all
+        .by_class
+        .iter()
+        .find(|c| c.class == ocloc_core::FileClass::Vendored)
+        .unwrap();
+    assert_eq!(vendored.files, 3);
+
+    let pruned = scan(true).unwrap();
+    assert_eq!(
+        paths(&pruned),
+        [
+            "packages/a/node_modules.py",
+            "packages/a/src/lib.rs",
+            "src/main.rs",
+            "tools/vendor",
+        ]
+    );
+    assert!(
+        pruned
+            .by_class
+            .iter()
+            .all(|c| c.class != ocloc_core::FileClass::Vendored)
+    );
+
+    // Pruning happens before the subtree objects are looked up: with them gone, only the
+    // pruned walk still succeeds.
+    for tree in [
+        "HEAD:node_modules",
+        "HEAD:packages/a/node_modules",
+        "HEAD:third_party",
+    ] {
+        let oid = git(p, &["rev-parse", tree]);
+        delete_loose_object(p, &oid);
+    }
+    assert!(scan(false).is_err());
+    let after = scan(true).unwrap();
+    assert_eq!(paths(&after), paths(&pruned));
+    assert_eq!(after.counts, pruned.counts);
+}

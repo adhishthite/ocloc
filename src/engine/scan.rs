@@ -98,6 +98,10 @@ pub struct ScanConfig {
     pub min_size: Option<u64>,
     pub max_size: Option<u64>,
     pub skip_empty: bool,
+    /// Do not descend into vendored directories (`node_modules`, `vendor`, ...) below a
+    /// scan root. Their files are never listed, opened, or read. A root itself is always
+    /// scanned, even when its own name is a vendored name.
+    pub skip_vendored: bool,
     pub dedup: bool,
     /// Walker threads; 0 = available parallelism.
     pub threads: usize,
@@ -864,10 +868,21 @@ impl FileWork {
     }
 
     /// The walker calls this on the thread that lists a directory, after its ignore and
-    /// symlink checks. `false` drops the entry: a version-control directory, or a file
-    /// that this call scanned.
+    /// symlink checks. `false` drops the entry: a version-control directory, a vendored
+    /// directory with `skip_vendored`, or a file that this call scanned.
     fn enqueue(&self, entry: &DirEntry) -> bool {
         if is_vcs_dir(entry.file_name()) {
+            return false;
+        }
+        // Prune before the walker lists the directory. Roots (depth 0) never get here,
+        // and the depth check keeps that true if `ignore` ever starts filtering them.
+        // With `--follow-symlinks`, a followed link reports its target's type, so a link
+        // named `node_modules` to a directory is pruned too.
+        if self.ctx.cfg.skip_vendored
+            && entry.depth() > 0
+            && entry.file_type().is_some_and(|t| t.is_dir())
+            && DirClassFlags::is_vendored_dir_name(entry.file_name())
+        {
             return false;
         }
         if entry.file_type().is_some_and(|t| t.is_file()) {
