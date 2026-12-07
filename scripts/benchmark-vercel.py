@@ -282,6 +282,14 @@ def main() -> None:
     time_bin = detect_gnu_time()
 
     base_env = dict(os.environ)
+    home = os.path.expanduser("~")
+    extra_paths = [
+        f"{home}/.cargo/bin",
+        f"{home}/.local/bin",
+        f"{home}/go/bin",
+        "/usr/local/bin",
+    ]
+    base_env["PATH"] = ":".join(extra_paths + [base_env.get("PATH", "")])
     base_env.update(cfg.get("env", {}))
 
     sysinfo = collect_sysinfo(str(workdir))
