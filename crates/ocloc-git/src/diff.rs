@@ -165,12 +165,8 @@ pub fn compute_diff(path: &Path, opts: &DiffOptions, reg: &Registry) -> Result<D
             let b = base.clone().unwrap_or_else(|| format!("{h}~1"));
             let a = repo::resolve(&r, &b)?;
             let z = repo::resolve(&r, h)?;
-            (
-                repo::tree(&r, Some(a))?,
-                repo::tree(&r, Some(z))?,
-                repo::info(&b, Some(a)),
-                repo::info(h, Some(z)),
-            )
+            let (old, new) = repo::tree_diff(&r, Some(a), Some(z))?;
+            (old, new, repo::info(&b, Some(a)), repo::info(h, Some(z)))
         }
         DiffSource::MergeBase { target, head } => {
             let h = head.as_deref().unwrap_or("HEAD");
@@ -181,9 +177,10 @@ pub fn compute_diff(path: &Path, opts: &DiffOptions, reg: &Registry) -> Result<D
                 .map_err(err)?
                 .ok_or_else(|| err("no common ancestor"))?
                 .detach();
+            let (old, new) = repo::tree_diff(&r, Some(a), Some(z))?;
             (
-                repo::tree(&r, Some(a))?,
-                repo::tree(&r, Some(z))?,
+                old,
+                new,
                 repo::info(&format!("merge-base({target},{h})"), Some(a)),
                 repo::info(h, Some(z)),
             )
@@ -229,10 +226,10 @@ pub fn compute_diff(path: &Path, opts: &DiffOptions, reg: &Registry) -> Result<D
     let changes = changes(&shared, old, new, opts.detect_renames)?;
     let rows: Vec<_> = changes
         .par_iter()
-        .map(|(a, b, status)| {
-            let r = shared.to_thread_local();
-            analyze(&r, a, b, *status, opts, reg)
-        })
+        .map_init(
+            || shared.to_thread_local(),
+            |r, (a, b, status)| analyze(r, a, b, *status, opts, reg),
+        )
         .collect::<Result<Vec<_>>>()?
         .into_iter()
         .flatten()
@@ -264,28 +261,53 @@ pub(crate) fn changes(
             deleted.push(a);
         }
     }
-    let mut rows: Vec<_> = candidates
-        .into_par_iter()
-        .map(|(a, b, s)| {
-            let r = shared.to_thread_local();
-            let before = a.read(&r)?;
-            let after = b.read(&r)?;
-            let line_endings_only = matches!(
+    let has_replace = repo::has_object_replacements(&shared.to_thread_local());
+    let mut rows = Vec::with_capacity(candidates.len());
+    let mut need_compare = Vec::new();
+    for (a, b, s) in candidates {
+        // Distinct blob/index OIDs always have distinct contents unless a replacement ref
+        // remaps one OID onto another object's bytes.
+        let distinct_git_objects = !has_replace
+            && matches!(
                 (&a, &b),
-                (Endpoint::IndexEntry { .. }, Endpoint::WorktreeFile { .. })
-            ) && !ocloc_core::is_binary(&before)
-                && !ocloc_core::is_binary(&after)
-                && normalized_crlf(&before).eq(normalized_crlf(&after));
-            Ok(if before == after || line_endings_only {
-                None
-            } else {
-                Some((a, b, s))
-            })
-        })
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .flatten()
-        .collect();
+                (
+                    Endpoint::Blob { .. } | Endpoint::IndexEntry { .. },
+                    Endpoint::Blob { .. } | Endpoint::IndexEntry { .. },
+                )
+            );
+        if distinct_git_objects {
+            rows.push((a, b, s));
+        } else {
+            need_compare.push((a, b, s));
+        }
+    }
+    if !need_compare.is_empty() {
+        let verified: Vec<_> = need_compare
+            .into_par_iter()
+            .map_init(
+                || shared.to_thread_local(),
+                |r, (a, b, s)| {
+                    let before = a.read(r)?;
+                    let after = b.read(r)?;
+                    let line_endings_only = matches!(
+                        (&a, &b),
+                        (Endpoint::IndexEntry { .. }, Endpoint::WorktreeFile { .. })
+                    ) && !ocloc_core::is_binary(&before)
+                        && !ocloc_core::is_binary(&after)
+                        && normalized_crlf(&before).eq(normalized_crlf(&after));
+                    Ok(if before == after || line_endings_only {
+                        None
+                    } else {
+                        Some((a, b, s))
+                    })
+                },
+            )
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect();
+        rows.extend(verified);
+    }
     let mut added: Vec<_> = new.into_values().map(Some).collect();
     let mut deleted: Vec<_> = deleted.into_iter().map(Some).collect();
     if renames {
@@ -328,14 +350,26 @@ pub(crate) fn changes(
             && remaining_added.len() <= 2_000
         {
             let load = |entries: &[(usize, &Endpoint)]| -> Result<Vec<_>> {
-                let read = |(i, e): &(usize, &Endpoint)| {
-                    let bytes = e.read(&shared.to_thread_local())?;
-                    Ok((*i, LineSignature::new(&bytes)))
-                };
                 if entries.len() > 16 {
-                    entries.par_iter().map(read).collect()
+                    entries
+                        .par_iter()
+                        .map_init(
+                            || shared.to_thread_local(),
+                            |r, (i, e)| {
+                                let bytes = e.read(r)?;
+                                Ok((*i, LineSignature::new(&bytes)))
+                            },
+                        )
+                        .collect()
                 } else {
-                    entries.iter().map(read).collect()
+                    let r = shared.to_thread_local();
+                    entries
+                        .iter()
+                        .map(|(i, e)| {
+                            let bytes = e.read(&r)?;
+                            Ok((*i, LineSignature::new(&bytes)))
+                        })
+                        .collect()
                 }
             };
             let before = load(&remaining_deleted)?;
@@ -410,7 +444,8 @@ pub(crate) fn analyze(
         .path()
         .or_else(|| old.path())
         .expect("one present endpoint");
-    if !crate::snapshot::matches_path(r, path, &opts.extensions, &opts.pathspecs)? {
+    // Pathspecs are already applied to `old` and `new` in `compute_diff`.
+    if !crate::snapshot::matches_extension(path, &opts.extensions) {
         return Ok(None);
     }
     let a = old.read(r)?;
@@ -451,6 +486,39 @@ pub(crate) fn analyze(
         delta: HunkDelta::default(),
     };
     if binary {
+        return Ok(Some(row));
+    }
+    // Fast path for pure additions and deletions: skip `InternedInput` + Histogram diff
+    // when one endpoint is `Absent`.
+    if matches!(old, Endpoint::Absent) || matches!(new, Endpoint::Absent) {
+        let delta = &mut row.delta;
+        if matches!(old, Endpoint::Absent) {
+            let (br, added) = scan_one_side(reg, lb, &b, &opts.scan);
+            delta.code_added = added.code;
+            delta.comment_added = added.comment;
+            delta.blank_added = added.blank;
+            delta.total_added = added.lines();
+            delta.churn = added.lines();
+            delta.code_net = br.counts.code as i64;
+            delta.comment_net = br.counts.comment as i64;
+            delta.blank_net = br.counts.blank as i64;
+            delta.total_net = br.counts.lines() as i64;
+            delta.tokens_delta = br.tokens as i64;
+            delta.complexity_delta = br.complexity as i64;
+        } else {
+            let (ar, removed) = scan_one_side(reg, la, &a, &opts.scan);
+            delta.code_removed = removed.code;
+            delta.comment_removed = removed.comment;
+            delta.blank_removed = removed.blank;
+            delta.total_removed = removed.lines();
+            delta.churn = removed.lines();
+            delta.code_net = -(ar.counts.code as i64);
+            delta.comment_net = -(ar.counts.comment as i64);
+            delta.blank_net = -(ar.counts.blank as i64);
+            delta.total_net = -(ar.counts.lines() as i64);
+            delta.tokens_delta = -(ar.tokens as i64);
+            delta.complexity_delta = -(ar.complexity as i64);
+        }
         return Ok(Some(row));
     }
     // Unknown text still has physical line churn; only core controls language and lexing.
@@ -510,6 +578,51 @@ pub(crate) fn analyze(
     }
     Ok(Some(row))
 }
+/// Scans a single non-empty side for pure additions or deletions without allocating a
+/// per-line `Vec<LineClass>`. Returns `(report, physical_line_counts)`.
+fn scan_one_side(
+    reg: &Registry,
+    lang: Option<ocloc_core::LangId>,
+    bytes: &[u8],
+    opts: &ScanOptions,
+) -> (ocloc_core::FileReport, Counts) {
+    if let Some(lang) = lang {
+        let report = ocloc_core::scan_bytes(reg, lang, bytes, opts);
+        let mut lines = report.counts;
+        if opts.embedded == ocloc_core::EmbeddedMode::Split {
+            for (_, child_counts) in &report.children {
+                lines.merge(child_counts);
+            }
+        }
+        return (report, lines);
+    }
+    let text = diff_text(bytes);
+    let mut counts = Counts::default();
+    for line in imara_diff::sources::byte_lines(text.as_ref()) {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            counts.add_line(LineClass::Blank);
+        } else {
+            counts.add_line(LineClass::Code);
+        }
+    }
+    let report = ocloc_core::FileReport {
+        lang: ocloc_core::LangId(0),
+        class: FileClass::Source,
+        counts,
+        bytes: bytes.len() as u64,
+        children: Default::default(),
+        tokens: if opts.compute_tokens {
+            ocloc_core::estimate_tokens(bytes)
+        } else {
+            0
+        },
+        complexity: 0,
+        is_binary: false,
+        is_minified: false,
+    };
+    (report, counts)
+}
+
 pub(crate) fn scan(
     reg: &Registry,
     lang: Option<ocloc_core::LangId>,

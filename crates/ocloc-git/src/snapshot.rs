@@ -20,6 +20,9 @@ pub struct SnapshotFilter {
     pub languages: Option<HashSet<String>>,
     pub pathspecs: Vec<String>,
     pub include_all_classes: bool,
+    /// Prune vendored directories (`node_modules`, `vendor`, ...) while walking the
+    /// revision's tree, before their tree or blob objects are read.
+    pub skip_vendored: bool,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct SnapshotFile {
@@ -61,21 +64,12 @@ pub struct RevisionComparison {
     pub head: SnapshotReport,
     pub delta: crate::HunkDelta,
 }
-pub(crate) fn matches_path(
-    r: &gix::Repository,
-    path: &Path,
-    extensions: &Option<HashSet<String>>,
-    patterns: &[String],
-) -> Result<bool> {
-    if extensions.as_ref().is_some_and(|s| {
-        !path
-            .extension()
+pub(crate) fn matches_extension(path: &Path, extensions: &Option<HashSet<String>>) -> bool {
+    extensions.as_ref().is_none_or(|s| {
+        path.extension()
             .and_then(|x| x.to_str())
             .is_some_and(|x| s.contains(&x.to_ascii_lowercase()))
-    }) {
-        return Ok(false);
-    }
-    PathMatcher::new(r, patterns)?.matches(path)
+    })
 }
 pub(crate) struct PathMatcher(Option<gix::pathspec::Search>);
 impl PathMatcher {
@@ -100,12 +94,10 @@ impl PathMatcher {
         let Some(search) = &mut self.0 else {
             return Ok(true);
         };
+        let rel =
+            gix::path::to_unix_separators_on_windows(gix::path::into_bstr(path).map_err(err)?);
         Ok(search
-            .pattern_matching_relative_path(
-                gix::path::into_bstr(path).map_err(err)?.as_ref(),
-                Some(false),
-                &mut |_, _, _, _| false,
-            )
+            .pattern_matching_relative_path(rel.as_ref(), Some(false), &mut |_, _, _, _| false)
             .is_some_and(|m| !m.is_excluded()))
     }
 }
@@ -120,7 +112,9 @@ pub fn scan_revision(
     let shared = repo::open(path)?;
     let r = shared.to_thread_local();
     let oid = repo::resolve(&r, rev)?;
-    let entries: Vec<_> = repo::tree(&r, Some(oid))?.into_values().collect();
+    let entries: Vec<_> = repo::tree_pruned(&r, Some(oid), filter.skip_vendored)?
+        .into_values()
+        .collect();
     let mut matcher = PathMatcher::new(&r, &filter.pathspecs)?;
     let entries = entries
         .into_iter()
@@ -133,11 +127,11 @@ pub fn scan_revision(
     let rows = entries
         .par_iter()
         .map(|e| {
-            let r = shared.to_thread_local();
             let p = e.path().expect("blob path");
-            if !matches_path(&r, p, &filter.extensions, &[])? {
+            if !matches_extension(p, &filter.extensions) {
                 return Ok(None);
             }
+            let r = shared.to_thread_local();
             let bytes = e.read(&r)?;
             let size = bytes.len() as u64;
             if filter.min_size.is_some_and(|min| size < min)
@@ -239,8 +233,92 @@ pub fn compare_revisions(
     reg: &Registry,
     opts: &ScanOptions,
 ) -> Result<RevisionComparison> {
-    let base = scan_revision(path, a, reg, opts, &SnapshotFilter::default())?;
-    let head = scan_revision(path, b, reg, opts, &SnapshotFilter::default())?;
+    let shared = repo::open(path)?;
+    let r = shared.to_thread_local();
+    let oid_a = repo::resolve(&r, a)?;
+    let oid_b = repo::resolve(&r, b)?;
+    let entries_a = repo::tree(&r, Some(oid_a))?;
+    let entries_b = repo::tree(&r, Some(oid_b))?;
+
+    let scan_one = |r: &gix::Repository, e: &repo::Endpoint| -> Result<Option<SnapshotFile>> {
+        let p = e.path().expect("blob path");
+        let bytes = e.read(r)?;
+        if ocloc_core::is_binary(&bytes) {
+            return Ok(None);
+        }
+        let Some(lang) = reg.detect(p, &bytes) else {
+            return Ok(None);
+        };
+        let language = reg.name(lang).to_owned();
+        let mut report = ocloc_core::scan_bytes(reg, lang, &bytes, opts);
+        report.class = reg.classify_file(p, &bytes, Some(lang), None);
+        Ok(Some(SnapshotFile {
+            path: p.into(),
+            language,
+            report,
+        }))
+    };
+
+    let list_a: Vec<_> = entries_a.values().collect();
+    let scanned_a: Vec<Option<SnapshotFile>> = list_a
+        .par_iter()
+        .map(|e| {
+            let r = shared.to_thread_local();
+            scan_one(&r, e)
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    // Index base results by `(path, oid)` so unchanged files in `b` are never re-read or rescanned.
+    let mut base_by_path: std::collections::HashMap<&Path, (gix::ObjectId, Option<usize>)> =
+        std::collections::HashMap::with_capacity(list_a.len());
+    let mut rows_a = Vec::with_capacity(list_a.len());
+    for (e, res) in list_a.iter().zip(scanned_a) {
+        let repo::Endpoint::Blob { oid, path } = e else {
+            continue;
+        };
+        let slot = res.map(|row| {
+            let idx = rows_a.len();
+            rows_a.push(row);
+            idx
+        });
+        base_by_path.insert(path.as_path(), (*oid, slot));
+    }
+
+    let mut rows_b = Vec::with_capacity(entries_b.len());
+    let mut to_scan_b = Vec::new();
+    for e in entries_b.values() {
+        if let repo::Endpoint::Blob { oid, path } = e
+            && let Some(&(base_oid, slot)) = base_by_path.get(path.as_path())
+            && base_oid == *oid
+        {
+            if let Some(idx) = slot {
+                rows_b.push(rows_a[idx].clone());
+            }
+            continue;
+        }
+        to_scan_b.push(e);
+    }
+
+    if !to_scan_b.is_empty() {
+        let fresh_b: Vec<SnapshotFile> = to_scan_b
+            .par_iter()
+            .map(|e| {
+                let r = shared.to_thread_local();
+                scan_one(&r, e)
+            })
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect();
+        rows_b.extend(fresh_b);
+    }
+
+    let mut base = aggregate(repo::info(a, Some(oid_a)), rows_a, false);
+    let mut head = aggregate(repo::info(b, Some(oid_b)), rows_b, false);
+    if opts.embedded == ocloc_core::EmbeddedMode::Split {
+        attribute_children(&mut base, reg, false);
+        attribute_children(&mut head, reg, false);
+    }
     let delta = crate::HunkDelta {
         code_net: head.counts.code as i64 - base.counts.code as i64,
         comment_net: head.counts.comment as i64 - base.counts.comment as i64,

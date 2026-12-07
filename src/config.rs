@@ -41,6 +41,9 @@ pub struct Defaults {
     pub follow_symlinks: Option<bool>,
     pub all: Option<bool>,
     pub skip_empty: Option<bool>,
+    /// Mutually exclusive with `all = true` in the same file. A layer that enables one
+    /// of them turns the other off for lower layers.
+    pub skip_vendored: Option<bool>,
     pub dedup: Option<bool>,
     pub complexity: Option<bool>,
     pub classify: Option<bool>,
@@ -84,7 +87,16 @@ macro_rules! overlay {
 
 impl Config {
     pub fn parse(src: &str, origin: &Path) -> Result<Self> {
-        toml::from_str(src).with_context(|| format!("invalid config {}", origin.display()))
+        let config: Self =
+            toml::from_str(src).with_context(|| format!("invalid config {}", origin.display()))?;
+        let d = &config.defaults;
+        if d.all == Some(true) && d.skip_vendored == Some(true) {
+            anyhow::bail!(
+                "invalid config {}: defaults.all and defaults.skip_vendored cannot both be true",
+                origin.display()
+            );
+        }
+        Ok(config)
     }
 
     pub fn read(path: &Path) -> Result<Self> {
@@ -96,9 +108,17 @@ impl Config {
     /// Applies `hi` on top of `self`.
     pub fn overlay(mut self, hi: Config) -> Self {
         let (d, h) = (&mut self.defaults, hi.defaults);
+        // `all` counts vendored files and `skip_vendored` never reads them: the higher
+        // layer that enables one disables the other.
+        if h.all == Some(true) {
+            d.skip_vendored = None;
+        } else if h.skip_vendored == Some(true) {
+            d.all = None;
+        }
         overlay!(d, h; format, color, sort, top, threads, tokens, docstrings, embedded,
-            hidden, no_ignore, follow_symlinks, all, skip_empty, dedup, complexity, classify,
-            stats, ext, lang, exclude_lang, include, exclude, ignore_file, min_size, max_size);
+            hidden, no_ignore, follow_symlinks, all, skip_empty, skip_vendored, dedup,
+            complexity, classify, stats, ext, lang, exclude_lang, include, exclude,
+            ignore_file, min_size, max_size);
         let (p, hp) = (&mut self.diff.policy, hi.diff.policy);
         overlay!(p, hp; max_code_added, max_code_churn, max_total_changed, max_files,
             max_code_added_lang, min_test_ratio);
@@ -266,6 +286,33 @@ max_code_added_lang = ["Rust:5"]
         std::fs::create_dir_all(root.join("repo/src")).unwrap();
         assert_eq!(find_project_config(&root.join("repo/src")), None);
         assert!(find_project_config(root).is_some());
+    }
+
+    #[test]
+    fn all_and_skip_vendored_exclude_each_other() {
+        let parse = |src: &str| Config::parse(src, Path::new("x.toml"));
+        let err = parse("[defaults]\nall = true\nskip_vendored = true\n").unwrap_err();
+        assert!(
+            format!("{err:#}").contains("cannot both be true"),
+            "{err:#}"
+        );
+        // `false` on either side is not a conflict.
+        let c = parse("[defaults]\nall = false\nskip_vendored = true\n").unwrap();
+        assert_eq!(c.defaults.skip_vendored, Some(true));
+
+        let all = parse("[defaults]\nall = true\n").unwrap();
+        let skip = parse("[defaults]\nskip_vendored = true\n").unwrap();
+        let other = parse("[defaults]\nhidden = true\n").unwrap();
+        // The higher layer wins, and the lower layer's other setting is dropped.
+        let d = all.clone().overlay(skip.clone()).defaults;
+        assert_eq!((d.all, d.skip_vendored), (None, Some(true)));
+        let d = skip.clone().overlay(all.clone()).defaults;
+        assert_eq!((d.all, d.skip_vendored), (Some(true), None));
+        // A layer that sets neither keeps the lower layer's choice.
+        let d = skip.overlay(other.clone()).defaults;
+        assert_eq!((d.all, d.skip_vendored), (None, Some(true)));
+        let d = all.overlay(other).defaults;
+        assert_eq!((d.all, d.skip_vendored), (Some(true), None));
     }
 
     #[test]

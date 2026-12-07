@@ -615,6 +615,169 @@ fn classification_ignores_ancestors_above_the_scan_root() {
     assert_eq!(class("b.rs"), FileClass::Test);
 }
 
+/// Vendored directories at several depths, plus regular files named like vendored
+/// directories, which must never be pruned.
+fn vendored_tree() -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path();
+    write(r, "src/main.rs", RUST);
+    write(r, "node_modules/react/index.js", "// c\nlet a = 1;\n");
+    write(r, "node_modules/react/node_modules/x/x.js", "let x = 1;\n");
+    write(r, "packages/app/src/a.rs", RUST);
+    write(r, "packages/app/node_modules/dep/b.js", "let b = 2;\n");
+    write(r, "third_party/zlib/z.c", "int z;\n");
+    write(r, ".venv/lib/site.py", "x = 1\n");
+    write(r, "tools/vendor", "#!/bin/sh\necho hi\n");
+    write(r, "tools/node_modules", "#!/usr/bin/env python3\nx = 1\n");
+    d
+}
+
+#[test]
+fn skip_vendored_prunes_vendored_directories_at_any_depth() {
+    let d = vendored_tree();
+    let r = d.path();
+    let plain = run(&cfg(r));
+    assert_eq!(plain.hidden.vendored_files, 4);
+    let mut c = cfg(r);
+    c.hidden = true;
+    assert_eq!(run(&c).hidden.vendored_files, 5, ".venv with --hidden");
+
+    for hidden in [false, true] {
+        for threads in [1, 4] {
+            let c = ScanConfig {
+                skip_vendored: true,
+                hidden,
+                threads,
+                ..cfg(r)
+            };
+            let rep = run(&c);
+            assert_eq!(rep.hidden.vendored_files, 0);
+            assert_eq!(rep.hidden.vendored_lines, 0);
+            assert_eq!(
+                files(&rep),
+                ["a.rs", "main.rs", "node_modules", "vendor"],
+                "hidden={hidden} -j {threads}"
+            );
+            assert_eq!(rep.stats.files_visited, 4);
+            assert_eq!(rep.stats.files_errored, 0);
+            assert_eq!(code_of(&rep, "Rust"), 6);
+            assert_eq!(code_of(&rep, "Shell"), 1);
+            assert_eq!(code_of(&rep, "Python"), 1);
+            // `--all` has nothing vendored left to include.
+            let all = run(&ScanConfig {
+                include_all_classes: true,
+                ..c.clone()
+            });
+            assert_eq!(json(all).get("totals"), json(rep).get("totals"));
+        }
+    }
+}
+
+#[test]
+fn skip_vendored_still_scans_an_explicit_vendored_root() {
+    let d = vendored_tree();
+    let r = d.path();
+    for root in ["node_modules", "node_modules/react", "third_party"] {
+        let c = ScanConfig {
+            paths: vec![r.join(root)],
+            skip_vendored: true,
+            ..cfg(r)
+        };
+        let rep = run(&c);
+        assert!(rep.totals.files > 0, "{root}");
+        assert_eq!(rep.hidden.vendored_files, 0, "{root}");
+        // Nested vendored directories below the explicit root are still pruned.
+        assert!(!files(&rep).contains(&"x.js".to_string()), "{root}");
+    }
+    // Overlapping roots: the named vendored root is scanned once, the rest is pruned, and
+    // input order does not matter.
+    let nested = r.join("node_modules/react");
+    let mut reports = Vec::new();
+    for paths in [
+        vec![r.to_path_buf(), nested.clone()],
+        vec![nested.clone(), r.to_path_buf()],
+    ] {
+        let rep = run(&ScanConfig {
+            paths,
+            skip_vendored: true,
+            threads: 4,
+            ..cfg(r)
+        });
+        assert_eq!(
+            files(&rep),
+            ["a.rs", "index.js", "main.rs", "node_modules", "vendor"]
+        );
+        assert!(rep.by_file.iter().all(|f| f.class != FileClass::Vendored));
+        reports.push(rep.totals.counts);
+    }
+    assert_eq!(reports[0], reports[1]);
+}
+
+/// A vendored directory is pruned before it is listed: an unreadable one is not an error.
+#[cfg(unix)]
+#[test]
+fn skip_vendored_never_lists_pruned_directories() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = vendored_tree();
+    let r = d.path();
+    let locked = r.join("node_modules/locked");
+    fs::create_dir(&locked).unwrap();
+    write(&locked, "secret.js", "let s = 1;\n");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root may read any directory: then only the pruned result can be checked.
+    let enforced = fs::read_dir(&locked).is_err();
+    let plain = run(&cfg(r));
+    let pruned = run(&ScanConfig {
+        skip_vendored: true,
+        ..cfg(r)
+    });
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if enforced {
+        assert!(plain.stats.files_errored > 0);
+    }
+    assert_eq!(pruned.stats.files_errored, 0);
+    assert_eq!(pruned.hidden.vendored_files, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn skip_vendored_with_followed_symlinks() {
+    use std::os::unix::fs::symlink;
+    let d = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let r = d.path();
+    write(r, "main.rs", RUST);
+    write(outside.path(), "pkg/lib.rs", RUST);
+    write(outside.path(), "tool.sh", "#!/bin/sh\necho hi\n");
+    // A link named like a vendored directory, to a directory: pruned when followed.
+    symlink(outside.path().join("pkg"), r.join("node_modules")).unwrap();
+    // A link named like a vendored directory, to a file: a file, never pruned.
+    symlink(outside.path().join("tool.sh"), r.join("vendor")).unwrap();
+    for threads in [1, 4] {
+        let c = ScanConfig {
+            follow_symlinks: true,
+            skip_vendored: true,
+            threads,
+            ..cfg(r)
+        };
+        let rep = run(&c);
+        assert_eq!(files(&rep), ["main.rs", "vendor"], "-j {threads}");
+        assert_eq!(rep.hidden.vendored_files, 0);
+        // Without following, neither link is entered or read.
+        let rep = run(&ScanConfig {
+            follow_symlinks: false,
+            ..c
+        });
+        assert_eq!(files(&rep), ["main.rs"]);
+    }
+    // Followed but not skipped: the linked directory is read and classified vendored.
+    let rep = run(&ScanConfig {
+        follow_symlinks: true,
+        ..cfg(r)
+    });
+    assert_eq!(rep.hidden.vendored_files, 1);
+}
+
 #[test]
 fn multiple_roots_and_explicit_files() {
     let d = tempfile::tempdir().unwrap();
@@ -958,6 +1121,13 @@ mod git_objects {
                 },
             ),
             (
+                "skip vendored",
+                ScanConfig {
+                    skip_vendored: true,
+                    ..base.clone()
+                },
+            ),
+            (
                 "subdirectory",
                 ScanConfig {
                     paths: vec![p.join("src")],
@@ -1111,6 +1281,52 @@ mod git_objects {
         }
     }
 
+    /// Committed `node_modules/` (the case `--skip-vendored` exists for): pack reads and disk
+    /// reads agree with pruning on, in every root layout.
+    #[test]
+    fn skip_vendored_matches_with_and_without_pack_reads() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        init(p);
+        tracked(p, "src/main.rs", RUST);
+        tracked(p, "packages/app/src/a.rs", RUST.repeat(2));
+        tracked(p, "tools/vendor", "#!/bin/sh\necho hi\n");
+        for i in 0..60 {
+            tracked(p, &format!("node_modules/m{i}/index.js"), "let a = 1;\n");
+            tracked(
+                p,
+                &format!("packages/app/node_modules/d{i}/b.js"),
+                "let b = 2;\n",
+            );
+        }
+        git(p, &["add", "-A"]);
+        git(p, &["commit", "-qm", "all"]);
+        git(p, &["repack", "-adfq"]);
+        let base = ScanConfig {
+            skip_vendored: true,
+            ..cfg(p)
+        };
+        let rep = run(&ScanConfig {
+            git_objects: Some(true),
+            ..base.clone()
+        });
+        assert_eq!(files(&rep), ["a.rs", "main.rs", "vendor"]);
+        assert_eq!(rep.hidden.vendored_files, 0);
+        assert_eq!(rep.stats.files_visited, 3);
+        for paths in [
+            vec![p.to_path_buf()],
+            vec![p.join("node_modules")],
+            vec![p.to_path_buf(), p.join("packages/app/node_modules")],
+            vec![p.join("packages/app"), p.to_path_buf()],
+        ] {
+            let c = ScanConfig {
+                paths: paths.clone(),
+                ..base.clone()
+            };
+            assert_same_with_and_without_blobs(&c, &format!("{paths:?}"));
+        }
+    }
+
     /// Unfiltered tracked files below overlapping roots still count the same either way.
     #[test]
     fn overlapping_roots_read_from_packs_match_disk_reads() {
@@ -1131,5 +1347,50 @@ mod git_objects {
             ..cfg(p)
         };
         assert_same_with_and_without_blobs(&c, "overlapping roots");
+    }
+
+    /// A checkout that honors a replacement writes the replacing blob's bytes (equal size,
+    /// other counts) while the index keeps the original OID, so the entry is stat-clean.
+    /// Serving the original blob would count a comment line as code. Git applies the custom
+    /// namespace through `GIT_REPLACE_REF_BASE`; `gix` through `gitoxide.objects.replaceRefBase`.
+    #[test]
+    fn replacement_refs_in_any_namespace_turn_pack_reads_off() {
+        for base in ["refs/replace/", "refs/custom-replace/"] {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path();
+            init(p);
+            tracked(p, "a.rs", "fn x() {}\n\n");
+            git(p, &["add", "-A"]);
+            git(p, &["commit", "-qm", "a"]);
+            write(p, "other.txt", "// comment\n");
+            let other = git(p, &["hash-object", "-w", "other.txt"]);
+            std::fs::remove_file(p.join("other.txt")).unwrap();
+            git(p, &["repack", "-adq"]);
+            let blob = git(p, &["rev-parse", "HEAD:a.rs"]);
+            git(p, &["config", "gitoxide.objects.replaceRefBase", base]);
+            let name = format!("{base}{}", blob.trim());
+            git(p, &["update-ref", &name, other.trim()]);
+            std::fs::remove_file(p.join("a.rs")).unwrap();
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(p)
+                .args(["checkout", "--", "a.rs"])
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_REPLACE_REF_BASE", base)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            assert_eq!(std::fs::read(p.join("a.rs")).unwrap(), b"// comment\n");
+            // Not racily clean: the index is newer than the checked-out file.
+            let index = File::options().write(true).open(p.join(".git/index"));
+            let later = SystemTime::now() + Duration::from_secs(3600);
+            index.unwrap().set_modified(later).unwrap();
+            assert!(
+                WorktreeBlobs::discover_with(p, LIMIT, &Host::isolated()).is_none(),
+                "{base}"
+            );
+            assert_same_with_and_without_blobs(&cfg(p), base);
+        }
     }
 }

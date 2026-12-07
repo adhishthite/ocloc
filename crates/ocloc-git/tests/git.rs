@@ -884,3 +884,334 @@ fn hotspots_ignore_unrelated_deleted_file_at_same_path() {
     assert_eq!(rows[0].commits, 2);
     assert_eq!(rows[0].churn, 2);
 }
+
+#[test]
+fn history_and_hotspots_stop_at_shallow_boundary() {
+    let origin = repo();
+    let op = origin.path();
+    write(
+        op,
+        "untouched.rs",
+        "fn huge() {\n    if true {}\n    if true {}\n    if true {}\n}\n",
+    );
+    for i in 1..=4 {
+        write(op, "a.rs", format!("fn f{i}() {{ if true {{}} }}\n"));
+        commit(op);
+    }
+
+    let shallow_dir = tempfile::tempdir().unwrap();
+    let sp = shallow_dir.path().join("shallow");
+    let url = format!("file://{}", op.display());
+    git(
+        shallow_dir.path(),
+        &["clone", "--depth", "2", &url, sp.to_str().unwrap()],
+    );
+
+    let history = compute_history(&sp, &HistoryOptions::default(), Registry::builtin()).unwrap();
+    assert_eq!(history.len(), 2);
+
+    let hotspots = compute_hotspots(
+        &sp,
+        &HotspotOptions {
+            since_days: None,
+            ..Default::default()
+        },
+        Registry::builtin(),
+    )
+    .unwrap();
+    // Commit 3 is the shallow boundary (missing parent commit 2), so only commit 4 is diffed
+    // and `untouched.rs` must not be inflated as if added at the shallow boundary.
+    assert_eq!(hotspots.len(), 1);
+    assert_eq!(hotspots[0].path, Path::new("a.rs"));
+    assert_eq!(hotspots[0].commits, 1);
+    assert_eq!(hotspots[0].churn, 2);
+}
+
+#[test]
+fn paired_tree_diff_handles_file_dir_swaps_and_blob_to_symlink_same_oid() {
+    let d = repo();
+    let p = d.path();
+    write(p, "same/nested.rs", "fn keep() {}\n");
+    write(p, "swap", "fn old_file() {}\n");
+    write(p, "target.rs", "same/nested.rs");
+    commit(p);
+
+    // Replace file `swap` with directory `swap/child.rs`, and replace regular file `target.rs`
+    // with a symlink whose target string has the exact same blob OID as the old file.
+    git(p, &["rm", "swap", "target.rs"]);
+    write(p, "swap/child.rs", "fn new_child() {}\n");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("same/nested.rs", p.join("target.rs")).unwrap();
+    #[cfg(not(unix))]
+    write(p, "target.rs", "fn fallback() {}\n");
+    commit(p);
+
+    let r = diff(p, DiffSource::default());
+    assert!(
+        r.by_file
+            .iter()
+            .any(|f| f.path == Path::new("swap/child.rs") && f.status == DiffStatus::Added)
+    );
+    assert!(
+        r.by_file
+            .iter()
+            .any(|f| f.path == Path::new("swap") && f.status == DiffStatus::Deleted)
+    );
+    #[cfg(unix)]
+    assert!(
+        r.by_file
+            .iter()
+            .any(|f| f.path == Path::new("target.rs") && f.status == DiffStatus::Deleted),
+        "blob replaced by symlink with identical OID must report as deleted"
+    );
+    assert!(
+        !r.by_file
+            .iter()
+            .any(|f| f.path == Path::new("same/nested.rs")),
+        "unchanged subtree must not appear in diff"
+    );
+}
+
+#[test]
+fn absent_diff_shortcut_handles_embedded_split_and_unknown_text() {
+    let d = repo();
+    let p = d.path();
+    write(p, "seed.rs", "fn seed() {}\n");
+    commit(p);
+
+    write(
+        p,
+        "page.html",
+        "<html>\n<script>\nconst x = 1;\n</script>\n</html>\n",
+    );
+    write(p, "notes.unknownext", "hello\n\nworld\n");
+    commit(p);
+
+    let mut opts = DiffOptions {
+        include_by_file: true,
+        detect_renames: false,
+        ..Default::default()
+    };
+    opts.scan.embedded = ocloc_core::EmbeddedMode::Split;
+    opts.scan.compute_tokens = true;
+    opts.scan.compute_complexity = true;
+
+    let added = compute_diff(p, &opts, Registry::builtin()).unwrap();
+    let html = added
+        .by_file
+        .iter()
+        .find(|f| f.path == Path::new("page.html"))
+        .unwrap();
+    assert_eq!(html.status, DiffStatus::Added);
+    assert_eq!(html.delta.total_added, 5);
+    assert_eq!(html.delta.churn, 5);
+    assert_eq!(html.delta.code_net, 4);
+    assert!(html.delta.tokens_delta > 0);
+
+    let unk = added
+        .by_file
+        .iter()
+        .find(|f| f.path == Path::new("notes.unknownext"))
+        .unwrap();
+    assert_eq!(unk.delta.code_added, 2);
+    assert_eq!(unk.delta.blank_added, 1);
+    assert_eq!(unk.delta.total_added, 3);
+    assert_eq!(unk.delta.total_net, 3);
+
+    git(p, &["rm", "page.html", "notes.unknownext"]);
+    commit(p);
+    let deleted = compute_diff(p, &opts, Registry::builtin()).unwrap();
+    let html_del = deleted
+        .by_file
+        .iter()
+        .find(|f| f.path == Path::new("page.html"))
+        .unwrap();
+    assert_eq!(html_del.status, DiffStatus::Deleted);
+    assert_eq!(html_del.delta.total_removed, 5);
+    assert_eq!(html_del.delta.churn, 5);
+    assert_eq!(html_del.delta.code_net, -4);
+}
+
+/// Deletes the loose object `oid` so any attempt to read it fails.
+fn delete_loose_object(p: &Path, oid: &str) {
+    let path = p.join(".git/objects").join(&oid[..2]).join(&oid[2..]);
+    fs::remove_file(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+}
+
+#[test]
+fn snapshot_skip_vendored_prunes_subtrees_before_reading_them() {
+    let d = repo();
+    let p = d.path();
+    write(p, "src/main.rs", "fn main() {}\n");
+    write(p, "node_modules/react/index.js", "let a = 1;\n");
+    write(p, "packages/a/src/lib.rs", "fn a() {}\n");
+    write(p, "packages/a/node_modules/dep/b.js", "let b = 2;\n");
+    write(p, "third_party/z.c", "int z;\n");
+    // Regular files named like vendored directories are not pruned.
+    write(p, "tools/vendor", "#!/bin/sh\necho hi\n");
+    write(p, "packages/a/node_modules.py", "x = 1\n");
+    commit(p);
+    let scan = |skip_vendored| {
+        scan_revision(
+            p,
+            "HEAD",
+            Registry::builtin(),
+            &ScanOptions::default(),
+            &SnapshotFilter {
+                skip_vendored,
+                include_all_classes: true,
+                ..Default::default()
+            },
+        )
+    };
+    let paths = |r: &SnapshotReport| -> Vec<String> {
+        r.by_file
+            .iter()
+            .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+            .collect()
+    };
+
+    let all = scan(false).unwrap();
+    assert_eq!(all.files, 7, "{:?}", paths(&all));
+    let vendored = all
+        .by_class
+        .iter()
+        .find(|c| c.class == ocloc_core::FileClass::Vendored)
+        .unwrap();
+    assert_eq!(vendored.files, 3);
+
+    let pruned = scan(true).unwrap();
+    assert_eq!(
+        paths(&pruned),
+        [
+            "packages/a/node_modules.py",
+            "packages/a/src/lib.rs",
+            "src/main.rs",
+            "tools/vendor",
+        ]
+    );
+    assert!(
+        pruned
+            .by_class
+            .iter()
+            .all(|c| c.class != ocloc_core::FileClass::Vendored)
+    );
+
+    // Pruning happens before the subtree objects are looked up: with them gone, only the
+    // pruned walk still succeeds.
+    for tree in [
+        "HEAD:node_modules",
+        "HEAD:packages/a/node_modules",
+        "HEAD:third_party",
+    ] {
+        let oid = git(p, &["rev-parse", tree]);
+        delete_loose_object(p, &oid);
+    }
+    assert!(scan(false).is_err());
+    let after = scan(true).unwrap();
+    assert_eq!(paths(&after), paths(&pruned));
+    assert_eq!(after.counts, pruned.counts);
+}
+
+fn git_stdin(p: &Path, args: &[&str], input: &[u8]) {
+    use std::io::Write;
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(p)
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn deep_object_trees_do_not_overflow_the_stack() {
+    // Thousands of nested tree levels exist only as Git objects (never checked out), so the
+    // test is independent of filesystem path limits on every platform.
+    const DEPTH: usize = 6000;
+    let d = repo();
+    let p = d.path();
+    let deep = format!("{}deep.rs", "d/".repeat(DEPTH));
+    let mut stream = Vec::new();
+    for (mark, body) in [(1, "fn a() {}\n"), (2, "fn a() {}\nfn b() {}\n")] {
+        stream.extend_from_slice(
+            format!(
+                "commit refs/heads/deep\nmark :{mark}\n\
+                 committer Test <test@example.invalid> 1767268800 +0000\ndata 1\nc\n"
+            )
+            .as_bytes(),
+        );
+        if mark > 1 {
+            stream.extend_from_slice(b"from :1\n");
+        }
+        stream.extend_from_slice(
+            format!("M 100644 inline {deep}\ndata {}\n{body}\n", body.len()).as_bytes(),
+        );
+    }
+    git_stdin(p, &["fast-import", "--quiet"], &stream);
+    git(p, &["symbolic-ref", "HEAD", "refs/heads/deep"]);
+
+    let r = diff(p, range("HEAD~1", "HEAD"));
+    assert_eq!(r.files_total, 1);
+    assert_eq!(r.by_file[0].path, Path::new(&deep));
+    assert_eq!(r.by_file[0].status, DiffStatus::Modified);
+    assert_eq!(r.totals.total_added, 1);
+
+    let rows = compute_hotspots(
+        p,
+        &HotspotOptions {
+            since_days: None,
+            ..Default::default()
+        },
+        Registry::builtin(),
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, Path::new(&deep));
+    assert_eq!(rows[0].commits, 2);
+}
+
+/// Points blob `new` at blob `old`'s bytes, so both OIDs read back identical content.
+fn replaced_blob_repo(replace_ref_base: Option<&str>) -> TempDir {
+    let d = repo();
+    let p = d.path();
+    write(p, "a.rs", "fn a() {}\n");
+    commit(p);
+    let old = git(p, &["rev-parse", "HEAD:a.rs"]);
+    write(p, "a.rs", "fn a() {}\nfn b() {}\n");
+    commit(p);
+    let new = git(p, &["rev-parse", "HEAD:a.rs"]);
+    assert_eq!(diff(p, range("HEAD~1", "HEAD")).files_total, 1);
+    match replace_ref_base {
+        None => git(p, &["replace", &new, &old]),
+        Some(base) => {
+            git(p, &["config", "gitoxide.objects.replaceRefBase", base]);
+            git(p, &["update-ref", &format!("{base}{new}"), &old])
+        }
+    };
+    d
+}
+
+#[test]
+fn replaced_blobs_with_identical_bytes_are_unchanged() {
+    for base in [None, Some("refs/custom-replace/")] {
+        let d = replaced_blob_repo(base);
+        let r = diff(d.path(), range("HEAD~1", "HEAD"));
+        assert_eq!(
+            r.files_total, 0,
+            "replace ref base {base:?}: {:?}",
+            r.by_file
+        );
+    }
+}

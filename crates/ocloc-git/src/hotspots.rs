@@ -47,6 +47,7 @@ pub fn compute_hotspots(
 ) -> Result<Vec<HotspotEntry>> {
     let shared = repo::open(path)?;
     let r = shared.to_thread_local();
+    let shallow = repo::shallow_commits(&r)?;
     let history = crate::history::commits(&r, "HEAD", opts.max_commits)?;
     let cutoff = opts.since_days.map(|days| {
         std::time::SystemTime::now()
@@ -82,15 +83,19 @@ pub fn compute_hotspots(
             .peel_to_commit()
             .map_err(err)?;
         let parent = c.parent_ids().next().map(|p| p.detach());
-        let changes = diff::changes(
-            &shared,
-            repo::tree(&r, parent)?,
-            repo::tree(&r, Some(oid))?,
-            true,
-        )?;
+        if shallow.contains(&oid) && parent.is_some() {
+            // Shallow clone boundary: its real parent is absent from the object store.
+            // Diffing against an empty tree would count the entire codebase as churn.
+            break;
+        }
+        let (old_tree, new_tree) = repo::tree_diff(&r, parent, Some(oid))?;
+        let changes = diff::changes(&shared, old_tree, new_tree, true)?;
         let rows = changes
             .par_iter()
-            .map(|(a, b, s)| diff::analyze(&shared.to_thread_local(), a, b, *s, &diff_opts, reg))
+            .map_init(
+                || shared.to_thread_local(),
+                |r, (a, b, s)| diff::analyze(r, a, b, *s, &diff_opts, reg),
+            )
             .collect::<Result<Vec<_>>>()?;
         // Stage rename transitions per commit so two files swapped in one commit don't collide.
         let mut next_aliases = Vec::new();

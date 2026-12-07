@@ -30,11 +30,52 @@ impl DirClassFlags {
     /// Returns updated flags after descending into a child directory named `name`.
     #[inline]
     pub fn enter_dir(self, name: &OsStr) -> Self {
-        let bit = match name.as_encoded_bytes() {
-            b"vendor" | b"vendors" | b"node_modules" | b"third_party" | b"third-party"
-            | b"thirdparty" | b"Pods" | b"Carthage" | b"bower_components" | b"jspm_packages"
-            | b"Godeps" | b"site-packages" | b"__pypackages__" | b".venv" | b"venv" | b".yarn"
-            | b"external" | b"deps" => Self::VENDORED,
+        self.enter_dir_bytes(name.as_encoded_bytes())
+    }
+
+    /// Whether a directory named `name` marks everything below it as vendored.
+    #[inline]
+    pub fn is_vendored_dir_name(name: &OsStr) -> bool {
+        Self::is_vendored_dir_bytes(name.as_encoded_bytes())
+    }
+
+    /// Whether a directory with raw name bytes `name` marks everything below it as
+    /// vendored. This is the one list that both classification and `--skip-vendored`
+    /// pruning use.
+    #[inline]
+    pub fn is_vendored_dir_bytes(name: &[u8]) -> bool {
+        matches!(
+            name,
+            b"vendor"
+                | b"vendors"
+                | b"node_modules"
+                | b"third_party"
+                | b"third-party"
+                | b"thirdparty"
+                | b"Pods"
+                | b"Carthage"
+                | b"bower_components"
+                | b"jspm_packages"
+                | b"Godeps"
+                | b"site-packages"
+                | b"__pypackages__"
+                | b".venv"
+                | b"venv"
+                | b".yarn"
+                | b"external"
+                | b"deps"
+        )
+    }
+
+    /// Returns updated flags after descending into a child directory with raw bytes `name`.
+    #[inline]
+    pub fn enter_dir_bytes(self, name: &[u8]) -> Self {
+        if Self::is_vendored_dir_bytes(name) {
+            return Self {
+                bits: self.bits | Self::VENDORED,
+            };
+        }
+        let bit = match name {
             b"test" | b"tests" | b"__tests__" | b"spec" | b"specs" | b"testdata" | b"test_data"
             | b"__mocks__" | b"e2e" | b"testing" => Self::TEST,
             b"doc" | b"docs" | b"documentation" => Self::DOCS,
@@ -43,6 +84,12 @@ impl DirClassFlags {
         Self {
             bits: self.bits | bit,
         }
+    }
+
+    /// Raw bitmask representation (3 bits: vendored, test, docs).
+    #[inline]
+    pub const fn bits(self) -> u8 {
+        self.bits
     }
 
     #[inline]
@@ -572,6 +619,54 @@ mod tests {
                     data.len()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn vendored_dir_names() {
+        for name in [
+            "vendor",
+            "node_modules",
+            "third_party",
+            "Pods",
+            ".venv",
+            ".yarn",
+            "site-packages",
+        ] {
+            assert!(
+                DirClassFlags::is_vendored_dir_name(OsStr::new(name)),
+                "{name}"
+            );
+            assert!(
+                DirClassFlags::default()
+                    .enter_dir(OsStr::new(name))
+                    .is_vendored(),
+                "{name}"
+            );
+        }
+        // Exact, case-sensitive names only: no prefixes, suffixes, or other cases.
+        for name in [
+            "",
+            "Vendor",
+            "VENDOR",
+            "pods",
+            "vendor.rs",
+            "my_vendor",
+            "node_modules2",
+            "src",
+            "tests",
+            "docs",
+        ] {
+            assert!(
+                !DirClassFlags::is_vendored_dir_name(OsStr::new(name)),
+                "{name}"
+            );
+            assert!(
+                !DirClassFlags::default()
+                    .enter_dir(OsStr::new(name))
+                    .is_vendored(),
+                "{name}"
+            );
         }
     }
 
