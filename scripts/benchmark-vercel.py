@@ -916,6 +916,26 @@ def render_markdown(
     return "\n".join(lines)
 
 
+def compute_exit_code(all_repos: list[dict[str, Any]]) -> int:
+    """Returns 2 on parity mismatch, 1 on any errored workload, else 0."""
+    parity_failed = any(
+        not pv["ok"]
+        for r in all_repos
+        for w in r.get("workloads", {}).values()
+        if isinstance(w, dict)
+        for pv in w.get("parity", {}).values()
+    )
+    if parity_failed:
+        return 2
+    workload_errored = any(
+        "error" in w
+        for r in all_repos
+        for w in r.get("workloads", {}).values()
+        if isinstance(w, dict)
+    )
+    return 1 if workload_errored else 0
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description="Parallel Vercel Sandbox Linux x86_64 benchmark orchestrator for ocloc.",
@@ -1206,15 +1226,8 @@ def main(argv: list[str]) -> int:
             Path(args.markdown_out).write_text(md)
             print(f"[out] wrote Markdown: {args.markdown_out}")
 
-        # Return non-zero if any parity check failed.
-        parity_failed = any(
-            not pv["ok"]
-            for r in all_repos
-            for w in r["workloads"].values()
-            if isinstance(w, dict)
-            for pv in w.get("parity", {}).values()
-        )
-        return 2 if parity_failed else 0
+        # Return non-zero if any parity check failed (2) or any workload errored (1).
+        return compute_exit_code(all_repos)
     finally:
         mgr.destroy_all()
         shutil.rmtree(tmp_dir, ignore_errors=True)

@@ -184,10 +184,10 @@ pub(crate) fn tree_diff(
     match (old_tree, new_tree) {
         (None, None) => {}
         (Some(a), Some(b)) if a == b => {}
-        (Some(a), None) => expand_tree(repo, Path::new(""), a, &mut old_out)?,
-        (None, Some(b)) => expand_tree(repo, Path::new(""), b, &mut new_out)?,
+        (Some(a), None) => expand_tree(repo, b"", a, &mut old_out)?,
+        (None, Some(b)) => expand_tree(repo, b"", b, &mut new_out)?,
         (Some(a), Some(b)) => {
-            diff_trees(repo, Path::new(""), a, b, &mut old_out, &mut new_out)?;
+            diff_trees(repo, b"", a, b, &mut old_out, &mut new_out)?;
         }
     }
     Ok((old_out, new_out))
@@ -237,24 +237,35 @@ fn cmp_git_tree_entry(a: &TreeItem, b: &TreeItem) -> std::cmp::Ordering {
     }
 }
 
-fn join_rel(prefix: &Path, name: &[u8]) -> Result<PathBuf> {
-    let part = gix::path::from_bstr(name.as_bstr()).map_err(err)?;
-    Ok(if prefix.as_os_str().is_empty() {
-        part.into_owned()
-    } else {
-        prefix.join(part.as_ref())
-    })
+fn join_git_bytes(prefix: &[u8], name: &[u8]) -> Vec<u8> {
+    if prefix.is_empty() {
+        return name.to_vec();
+    }
+    let mut out = Vec::with_capacity(prefix.len() + 1 + name.len());
+    out.extend_from_slice(prefix);
+    out.push(b'/');
+    out.extend_from_slice(name);
+    out
+}
+
+/// Joins Git tree path components with forward slashes on all platforms so paths match
+/// `gix::traverse::tree::Recorder` and `gix::pathspec` matching on Windows.
+fn join_rel(prefix: &[u8], name: &[u8]) -> Result<PathBuf> {
+    let joined = join_git_bytes(prefix, name);
+    Ok(gix::path::from_bstr(joined.as_bstr())
+        .map_err(err)?
+        .into_owned())
 }
 
 fn expand_tree(
     repo: &gix::Repository,
-    prefix: &Path,
+    prefix: &[u8],
     tree_id: gix::ObjectId,
     out: &mut Entries,
 ) -> Result<()> {
     for item in read_tree_items(repo, tree_id)? {
         if item.is_tree {
-            let sub = join_rel(prefix, &item.name)?;
+            let sub = join_git_bytes(prefix, &item.name);
             expand_tree(repo, &sub, item.oid, out)?;
         } else if item.is_blob {
             let path = join_rel(prefix, &item.name)?;
@@ -272,7 +283,7 @@ fn expand_tree(
 
 fn diff_trees(
     repo: &gix::Repository,
-    prefix: &Path,
+    prefix: &[u8],
     old_id: gix::ObjectId,
     new_id: gix::ObjectId,
     old_out: &mut Entries,
@@ -290,7 +301,7 @@ fn diff_trees(
         match cmp_git_tree_entry(a, b) {
             std::cmp::Ordering::Less => {
                 if a.is_tree {
-                    let sub = join_rel(prefix, &a.name)?;
+                    let sub = join_git_bytes(prefix, &a.name);
                     expand_tree(repo, &sub, a.oid, old_out)?;
                 } else if a.is_blob {
                     let path = join_rel(prefix, &a.name)?;
@@ -300,7 +311,7 @@ fn diff_trees(
             }
             std::cmp::Ordering::Greater => {
                 if b.is_tree {
-                    let sub = join_rel(prefix, &b.name)?;
+                    let sub = join_git_bytes(prefix, &b.name);
                     expand_tree(repo, &sub, b.oid, new_out)?;
                 } else if b.is_blob {
                     let path = join_rel(prefix, &b.name)?;
@@ -311,7 +322,7 @@ fn diff_trees(
             std::cmp::Ordering::Equal => {
                 if a.is_tree && b.is_tree {
                     if a.oid != b.oid {
-                        let sub = join_rel(prefix, &a.name)?;
+                        let sub = join_git_bytes(prefix, &a.name);
                         diff_trees(repo, &sub, a.oid, b.oid, old_out, new_out)?;
                     }
                 } else {
@@ -346,7 +357,7 @@ fn diff_trees(
     while i < old_items.len() {
         let a = &old_items[i];
         if a.is_tree {
-            let sub = join_rel(prefix, &a.name)?;
+            let sub = join_git_bytes(prefix, &a.name);
             expand_tree(repo, &sub, a.oid, old_out)?;
         } else if a.is_blob {
             let path = join_rel(prefix, &a.name)?;
@@ -357,7 +368,7 @@ fn diff_trees(
     while j < new_items.len() {
         let b = &new_items[j];
         if b.is_tree {
-            let sub = join_rel(prefix, &b.name)?;
+            let sub = join_git_bytes(prefix, &b.name);
             expand_tree(repo, &sub, b.oid, new_out)?;
         } else if b.is_blob {
             let path = join_rel(prefix, &b.name)?;

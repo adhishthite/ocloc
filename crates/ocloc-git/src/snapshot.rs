@@ -94,12 +94,10 @@ impl PathMatcher {
         let Some(search) = &mut self.0 else {
             return Ok(true);
         };
+        let rel =
+            gix::path::to_unix_separators_on_windows(gix::path::into_bstr(path).map_err(err)?);
         Ok(search
-            .pattern_matching_relative_path(
-                gix::path::into_bstr(path).map_err(err)?.as_ref(),
-                Some(false),
-                &mut |_, _, _, _| false,
-            )
+            .pattern_matching_relative_path(rel.as_ref(), Some(false), &mut |_, _, _, _| false)
             .is_some_and(|m| !m.is_excluded()))
     }
 }
