@@ -18,6 +18,7 @@
 ## Build, Test, and Development Commands
 
 - Build: `cargo build` (debug) or `cargo build --release` (fat LTO, stripped).
+- While iterating on optimized code, use `make release-dev` (`target/release-dev/ocloc`). It skips fat LTO and rebuilds incrementally. Use `--release` only for benchmarks, final verification, and shipping.
 - Feature variants:
   - Scan-only (no Git): `cargo build --release --no-default-features`
   - Exact OpenAI BPE tokenizers: `cargo build --release --features tokens-exact`

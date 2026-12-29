@@ -76,6 +76,14 @@ panic = "abort"
 strip = "symbols"
 opt-level = 3
 
+# Optimized local builds for iterating. Skips fat LTO and reuses incremental state.
+# Never benchmark or ship this profile.
+[profile.release-dev]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
 [profile.release.package.clap_builder]
 opt-level = "s"
 

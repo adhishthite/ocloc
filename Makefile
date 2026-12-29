@@ -51,6 +51,12 @@ release:
 	@echo "$(GREEN)✓ Release build complete$(NC)"
 	@echo "Binary location: target/release/$(BINARY_NAME)"
 
+## release-dev: Build an optimized binary quickly for local iteration (not for benchmarks)
+.PHONY: release-dev
+release-dev:
+	@$(CARGO) build --profile release-dev
+	@echo "Binary location: target/release-dev/$(BINARY_NAME)"
+
 ## tag-release: Tag repository with Cargo.toml version and push (v$(VERSION))
 .PHONY: tag-release
 tag-release:
